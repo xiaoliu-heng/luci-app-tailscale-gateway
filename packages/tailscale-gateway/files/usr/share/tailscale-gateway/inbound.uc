@@ -1,4 +1,8 @@
-import { STATE, array, cidr, id, overlaps, read_json, section, sections } from './common.uc';
+import { STATE, array, cidr, equal, id, overlaps, read_json, section, sections } from './common.uc';
+
+function peer_pool(target) {
+	return index(target, ':') >= 0 ? 'fd7a:115c:a1e0::/48' : '100.64.0.0/10';
+}
 
 // Schema 1 combined every selected source zone with every published route.
 // Freeze the grants actually owned by the plugin, never the new draft's
@@ -9,7 +13,7 @@ export function legacy_inbound() {
 		let o = r.applied?.options;
 		if (r.package != 'firewall' || !match(r.key, /^tsg_subnet_[0-9]+_[0-9]+$/) ||
 		    r.applied?.type != 'rule' || o?.target != 'ACCEPT') continue;
-		push(rules, { source: o.src_ip || '*', via: '@' + o.dest, target: o.dest_ip });
+		push(rules, { source: o.src_ip || '*', via: '@' + o.dest, target: o.dest_ip, snat: false });
 	}
 	return rules;
 };
@@ -17,8 +21,9 @@ export function legacy_inbound() {
 export function parse_inbound(lines) {
 	return map(lines, (line) => {
 		let parts = split(trim(line), /[ \t]+/);
-		if (length(parts) != 3) die('反向规则需包含来源、出口和目标。');
-		return { source: parts[0], via: parts[1], target: parts[2] };
+		if (length(parts) != 3 && !(length(parts) == 4 && parts[3] == 'snat'))
+			die('反向规则需包含来源、出口和目标，最后可选填 snat。');
+		return { source: parts[0], via: parts[1], target: parts[2], snat: length(parts) == 4 };
 	});
 };
 
@@ -43,15 +48,16 @@ export function validate_inbound(rows, access, advertised, zones) {
 	let out = [];
 	for (let i, row in rows) {
 		try {
-			if (type(row) != 'object' || length(keys(row)) != 3) die('规则格式无效');
+			if (type(row) != 'object' || length(filter(keys(row), (k) => index(['source', 'via', 'target', 'snat'], k) < 0)))
+				die('规则格式无效');
+			if (index(keys(row), 'snat') >= 0 && type(row.snat) != 'bool') die('SNAT 开关必须是布尔值');
 			for (let k in ['source', 'via', 'target'])
 				if (type(row[k]) != 'string' || !length(row[k]) || length(row[k]) > 80 || match(row[k], /[[:space:]]/))
 					die('请完整填写来源、出口和目标');
 			let target = network(row.target), via = row.via, source = row.source;
 			if (source != '*') {
 				source = network(source);
-				let pool = index(target, ':') >= 0 ? 'fd7a:115c:a1e0::/48' : '100.64.0.0/10';
-				if (!within(source, pool)) die('来源须为与目标同地址族的 Tailnet IP 或网段');
+				if (!within(source, peer_pool(target))) die('来源须为与目标同地址族的 Tailnet IP 或网段');
 			}
 			if (substr(via, 0, 1) == '@') {
 				let zone = id(substr(via, 1));
@@ -61,7 +67,7 @@ export function validate_inbound(rows, access, advertised, zones) {
 			}
 			if (access.subnet_access && !length(filter(advertised, (p) => within(target, p))))
 				die('目标必须位于本机发布的子网内');
-			push(out, { source, via, target });
+			push(out, { source, via, target, snat: !!row.snat });
 		} catch (e) {
 			die('反向规则 ' + (i + 1) + '：' + (e.message || '' + e));
 		}
@@ -93,6 +99,14 @@ export function inbound_resources(cfg, manifest, snapshot, add) {
 			rule.direction = 'out';
 		}
 		add('firewall', 'rule', slots[i]?.key || ('tsg_inbound_' + i), rule);
+		if (row.snat) {
+			// fw4 NAT's src is the outgoing zone. Postrouting lacks the
+			// forwarding rule's input-zone constraint, so always bound src_ip.
+			let nat = { name: 'Tailscale-to-Subnet-SNAT', family, proto: 'all', target: 'MASQUERADE',
+				src: rule.dest, src_ip: rule.src_ip || peer_pool(row.target), dest_ip: rule.dest_ip };
+			if (rule.device) nat.device = rule.device;
+			add('firewall', 'nat', 'tsg_inbound_nat_' + i, nat);
+		}
 	}
 	// fw4 runs zone rules before broad forwarding. Do not let an Exit Node
 	// grant implicitly permit access to a published subnet on that zone.
@@ -103,4 +117,31 @@ export function inbound_resources(cfg, manifest, snapshot, add) {
 			family: index(route, ':') >= 0 ? 'ipv6' : 'ipv4', proto: 'all', target: 'REJECT'
 		});
 	}
+};
+
+// Only offer explicit replacement of a simple, unowned MASQUERADE rule.
+// Keep port-, mark- or time-specific rules, multi-address lists and unrelated
+// sections out of the candidates. A device-bound grant can narrow a zone rule.
+export function matching_snats(wanted) {
+	let rules = map(filter(wanted, (r) => match(r.key, /^tsg_inbound_nat_[0-9]+$/) && r.applied),
+		(r) => r.applied.options);
+	if (!length(rules)) return [];
+	let owned = map(filter(wanted, (r) => r.package == 'firewall'), (r) => r.name);
+	return filter(sections('firewall', 'nat'), (s) => {
+		if (index(owned, s.name) >= 0) return false;
+		let o = { ...s.options };
+		delete o.name;
+		for (let k in ['proto', 'src_ip', 'dest_ip']) {
+			let values = array(o[k]);
+			if (length(values) != 1) return false;
+			o[k] = values[0];
+		}
+		for (let rule in rules) {
+			let test = { ...rule };
+			delete test.name;
+			if (!o.device) delete test.device;
+			if (equal(o, test)) return true;
+		}
+		return false;
+	});
 };

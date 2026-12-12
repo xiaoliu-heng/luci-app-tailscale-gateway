@@ -17,8 +17,8 @@ cfg.value.node.advertise_exit = true;
 cfg.value.access.lan_enabled = true;
 cfg.value.access.subnet_access = true;
 cfg.value.access.inbound_rules = [
- { source: '100.96.0.7', via: 'lab', target: '192.0.2.10' },
- { source: 'fd7a:115c:a1e0::7', via: 'lab', target: '2001:db8:41::10' },
+ { source: '100.96.0.7', via: 'lab', target: '192.0.2.10', snat: true },
+ { source: 'fd7a:115c:a1e0::7', via: 'lab', target: '2001:db8:41::10', snat: true },
  { source: '100.96.0.8', via: '@wan', target: '192.0.2.11' }
 ];
 apply_config({ revision: cfg.revision, value: cfg.value, adopt: true }, 'cccccccccccccccccccccccc');
@@ -56,6 +56,10 @@ assert 'ip daddr 192.0.2.0/24 counter jump reject_to_wan' in forward, forward
 assert forward.index(grants[2]) < forward.index('Restrict-Exit-to-Published-Subnet') < forward.index('Accept tailscale to wan forwarding'), forward
 assert 'ip saddr 172.16.9.0/24 ip daddr 100.64.0.0/10' in chain('forward_inside')
 assert '192.0.2.0/24' not in chain('srcnat_tailscale')
+snats = [line for line in r.stdout.splitlines() if 'Tailscale-to-Subnet-SNAT' in line]
+assert len(snats) == 2 and all(line in chain('srcnat_inside') for line in snats), snats
+assert 'oifname "br-lab" ip saddr 100.96.0.7 ip daddr 192.0.2.10 counter masquerade' in snats[0], snats
+assert 'oifname "br-lab" ip6 saddr fd7a:115c:a1e0::7 ip6 daddr 2001:db8:41::10 counter masquerade' in snats[1], snats
 r = subprocess.run(['ssh', host, 'nft -c -f -'], input=r.stdout, text=True, capture_output=True)
 if r.returncode: sys.exit(r.stderr)
 print('PASS installed fw4 renders scoped forwarding, all sets and guard/SNAT include; kernel nft syntax check passed without activation')

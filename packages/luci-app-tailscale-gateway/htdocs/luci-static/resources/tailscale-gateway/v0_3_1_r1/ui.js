@@ -88,7 +88,7 @@ return baseclass.extend({
     poll.add(() => this.refresh(), 15);
     const pending = sessionStorage.getItem('tsg-job');
     if (pending && this.writable) this.watchJob(pending);
-    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.3.0-r1' }), this.root]);
+    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.3.1-r1' }), this.root]);
    },
    refresh: async function() {
     try { this.state = unwrap(await status()); this.renderRuntime(); }
@@ -173,6 +173,14 @@ return baseclass.extend({
       control.addEventListener('input', change); control.addEventListener('change', change);
       return E('div', {}, [E('label', { for: id }, [title]), register(i + '.' + key, control)]);
      };
+     const snat = register(i + '.snat', E('input', {
+      id: 'tsg-grant-' + i + '-snat', type: 'checkbox', checked: rule.snat ? '' : null,
+      'aria-label': _('反向规则 ') + (i + 1) + _(' 启用 SNAT'), 'aria-describedby': 'tsg-snat-help'
+     }));
+     snat.addEventListener('change', () => {
+      if (locked() || rules[i] !== rule || !!rule.snat === snat.checked) return;
+      rule.snat = snat.checked; this.draftChanged();
+     });
      const remove = button(_('移除'), () => {
       if (locked() || rules[i] !== rule) return;
       rules.splice(i, 1); this.draftChanged(); draw();
@@ -182,6 +190,7 @@ return baseclass.extend({
       field('source', _('Tailnet 来源'), null, _('节点 IP 或网段')),
       field('via', _('本地出口'), exits),
       field('target', _('本地目标'), null, _('设备 IP 或发布的子网')),
+      E('label', { 'class': 'tsg-grant-snat', for: snat.id }, [snat, _('启用 SNAT')]),
       register(i + '.remove', remove)
      ]);
     };
@@ -189,7 +198,7 @@ return baseclass.extend({
      for (const k of Object.keys(this.fields)) if (k.startsWith('grant.')) delete this.fields[k];
      const add = button(_('添加允许规则'), () => {
       if (locked()) return;
-      rules.push({ source: '', via: '', target: '' }); this.draftChanged(); draw();
+      rules.push({ source: '', via: '', target: '', snat: false }); this.draftChanged(); draw();
       this.fields['grant.' + (rules.length - 1) + '.source'].focus();
      });
      const rows = rules.map(row);
@@ -229,10 +238,11 @@ return baseclass.extend({
      ]));
      const inbound = [
       f('node', 'advertise_routes', _('本机发布的子网'), 'list', _('每行一个 CIDR。发布后仍需控制台批准。新增网段不会自动添加允许规则。')),
-      f('access', 'subnet_access', _('启用反向允许规则'), 'bool', _('关闭并应用后保留规则内容，停止反向放行。已建立连接的回包、手工防火墙规则和路由器服务单独处理。'))
+      f('access', 'subnet_access', _('启用反向允许规则'), 'bool', _('关闭并应用后保留设置，撤销反向放行和配套 SNAT。已建立连接的回包、手工规则和路由器服务单独处理。'))
      ];
      if (this.cfg.legacy_inbound) inbound.push(notice(_('此处列出了旧版已托管的反向授权。应用后将独立保存。请核对带 * 的来源和整个区域的授权范围。')));
      inbound.push(E('p', { 'class': 'tsg-help' }, [_('每行单独生效。来源可填节点 IP、Tailnet 网段或 *（全部来源）。目标必须在本机发布的子网内。选择接口可限定具体 VLAN。')]));
+     inbound.push(E('p', { 'class': 'tsg-help', id: 'tsg-snat-help' }, [_('目标设备也运行 Tailscale 或回程走其他网关时，可启用 SNAT 让回复经本网关返回。目标设备将看到网关出口地址。来源为 * 时仅转换 Tailnet 节点地址。')]));
      inbound.push(this.inboundEditor(ifaces, zones));
      sections.push(section(_('Tailnet → 本地网络'), inbound));
      sections.push(section(_('路由器服务与互联网出口'), [
@@ -265,7 +275,7 @@ return baseclass.extend({
      ]));
      this.logBox = E('div'); sections.push(section(_('日志'), [this.logBox]));
      sections.push(button(_('导出排障信息'), () => {
-      const data = { exported_at: new Date().toISOString(), version: '0.3.0-r1', status: this.state, configuration: this.cfg.value };
+      const data = { exported_at: new Date().toISOString(), version: '0.3.1-r1', status: this.state, configuration: this.cfg.value };
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const a = E('a', { href: url, download: 'tailscale-gateway-diagnostics.json' }); document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -374,18 +384,23 @@ return baseclass.extend({
    confirmAction: function(title, message, operation, data) {
     ui.showModal(title, [E('p', {}, [message]), E('div', { 'class': 'tsg-toolbar' }, [button(_('取消'), () => ui.hideModal()), button(_('确认执行'), () => { ui.hideModal(); return this.startJob(operation, data); }, true)])]);
    },
-   previewChanges: async function() {
+   previewChanges: async function(replaceSnat) {
     if (this.configBusy) return;
     const sequence = ++this.previewSequence, version = this.draftVersion;
     try {
      const input = { revision: this.cfg.revision, value: clone(this.settings), adopt: !this.cfg.managed };
+     if (replaceSnat) input.replace_snat = replaceSnat;
      const data = unwrap(await plan(input));
      if (sequence !== this.previewSequence || version !== this.draftVersion) return;
      const changes = data.diffs.map(x => [x.resource, E('pre', {}, [JSON.stringify(x.before, null, 2)]), E('pre', {}, [JSON.stringify(x.after, null, 2)])]);
+     const replacements = replaceSnat
+      ? [button(_('保留手工 SNAT 并重新预览'), () => this.previewChanges())]
+      : (data.snat_candidates || []).map(s => button(_('预览替换手工 SNAT · ') + s.label, () => this.previewChanges(s.id)));
      dom.content(this.preview, section(_('应用预览'), [
       E('p', {}, [data.adopt ? _('将接管当前配置并交接旧后台服务。Tailscale 身份保留。') : _('以下配置将在校验后应用。')]),
       changes.length ? table([_('资源'), _('现有'), _('应用后')], changes) : E('p', {}, [_('现有规则无需改变。')]),
       E('ul', {}, data.impacts.map(x => E('li', {}, [x]))), E('ul', {}, data.warnings.map(x => E('li', {}, [x]))),
+      ...replacements,
       E('div', { 'class': 'tsg-toolbar' }, [button(_('取消'), () => { this.previewSequence++; dom.content(this.preview, []); }), button(data.adopt ? _('接管并应用') : _('保存并应用'), () => {
        if (sequence !== this.previewSequence || version !== this.draftVersion || input.revision !== this.cfg.revision) {
         dom.content(this.preview, notice(_('设置已变化，请重新预览。'), true)); return;
