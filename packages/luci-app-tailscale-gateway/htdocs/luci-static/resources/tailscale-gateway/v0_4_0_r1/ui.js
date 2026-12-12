@@ -4,6 +4,10 @@
 'require ui';
 'require poll';
 'require dom';
+'require tailscale-gateway.v0_4_0_r1.permissions as permissions';
+'require tailscale-gateway.v0_4_0_r1.summary as summary';
+
+const hints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} } });
 
 const call = (name, params) => rpc.declare({ object: 'luci.tailscale_gateway', method: name, params: params || [], expect: { '': {} }, reject: true });
 const status = call('status'), config = call('config'), plan = call('plan', ['data']), releasePlan = call('release_plan', ['data']);
@@ -16,12 +20,9 @@ const when = x => x ? new Date(x * 1000).toLocaleString() : _('尚无记录');
 const bytes = x => { if (x == null) return '—'; let n = Number(x), units = ['B', 'KiB', 'MiB', 'GiB'], i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + units[i]; };
 const clone = x => JSON.parse(JSON.stringify(x));
 const configActions = ['apply', 'release', 'rollback', 'recover'];
-const labels = { overview: _('概览'), node: _('节点与连接'), uplink: _('上联策略'), access: _('访问与路由'), dns: _('DNS'), diagnostics: _('诊断与日志') };
+const labels = { overview: _('概览'), node: _('设备'), uplink: _('上联策略'), access: _('访问权限'), dns: _('DNS'), diagnostics: _('诊断与日志') };
 const descriptions = {
- overview: _('查看节点、出口和 DNS 的实际运行状态。'),
- node: _('管理路由器节点，查看各个 Peer 的连接路径。'),
  uplink: _('Tailscale 传输和 Exit Node 流量共用优先上联；普通流量继续使用系统路由。'),
- access: _('分别设置本地设备可以访问哪里，以及哪些 Tailnet 设备可以主动连入本地网络。'),
  dns: _('将 MagicDNS 和 Split DNS 同步为条件转发，保留现有默认 DNS 上游。'),
  diagnostics: _('这些检查从路由器发起；客户端到目标的完整路径需要另行实测。')
 };
@@ -37,7 +38,14 @@ function table(headers, rows) {
 }
 function facts(rows) { return table([_('项目'), _('当前状态')], rows); }
 function section(title, children) { return E('section', { 'class': 'cbi-section tsg-section' }, [E('h3', {}, [title])].concat(children.filter(x => x != null))); }
-function link(page, label) { return E('a', { href: L.url('admin/services/tailscale-gateway/' + page) }, [label]); }
+function link(page, label) {
+ const advanced = ['dns', 'memory', 'uplink', 'diagnostics'].includes(page);
+ const href = L.url('admin/services/tailscale-gateway/' + (advanced ? 'advanced' : page));
+ return E('a', { href: href + (advanced ? '#' + page : '') }, [label]);
+}
+function fold(label, children) {
+ return E('details', { 'class': 'tsg-disclosure' }, [E('summary', {}, [label]), ...children]);
+}
 async function copy(value) {
  let copied = false;
  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(value); copied = true; } } catch (_) { /* Use explicit fallback. */ }
@@ -55,40 +63,46 @@ async function copy(value) {
  }
 }
 function copyable(value) {
- return E('span', { 'class': 'tsg-inline' }, [E('span', { 'class': 'tsg-address' }, [text(value)]), value ? button(_('复制'), () => copy(value)) : null]);
+ return E('span', { 'class': 'tsg-inline' }, [E('span', { 'class': 'tsg-address' }, [text(value)]), ...(value ? [button(_('复制'), () => copy(value))] : [])]);
 }
 
 return baseclass.extend({
  page: function(kind) {
   return {
    handleSaveApply: null, handleSave: null, handleReset: null,
-   load: function() { return Promise.all([status().then(unwrap), config().then(unwrap)]); },
+   load: function() { return Promise.all([status().then(unwrap), config().then(unwrap), kind === 'access' ? hints().catch(() => ({})) : {}]); },
    render: function(data) {
-    this.kind = kind; this.state = data[0]; this.cfg = data[1]; this.settings = clone(this.cfg.value);
+    this.kind = kind; this.hostHints = data[2] || {}; this.state = data[0]; this.cfg = data[1]; this.settings = clone(this.cfg.value);
     this.writable = L.hasViewPermission() !== false; this.dirty = false; this.busy = false; this.fields = {};
     this.configBusy = false; this.draftVersion = 0; this.previewSequence = 0;
-    this.root = E('div', { 'class': 'tsg-app' });
+    this.root = E('div', { 'class': 'tsg-app tsg-' + kind });
     this.runtime = E('div', { 'aria-live': 'polite' });
     this.preview = E('div', { 'aria-live': 'polite' });
     this.jobOutput = E('div', { 'aria-live': 'polite' });
     this.saved = E('span', { 'class': 'tsg-help', role: 'status' }, [_('配置已加载')]);
-    this.root.appendChild(E('h2', {}, [_('Tailscale 网关') + ' · ' + labels[kind]]));
-    this.root.appendChild(E('p', { 'class': 'tsg-intro' }, [descriptions[kind]]));
+    if (!this.embedded) this.root.appendChild(E('h2', {}, [E('span', { 'class': 'tsg-brand' }, [_('Tailscale 网关')]), labels[kind]]));
+    if (descriptions[kind]) this.root.appendChild(E('p', { 'class': 'tsg-intro' }, [descriptions[kind]]));
     if (!this.writable) this.root.appendChild(notice(_('当前为只读权限。')));
     this.root.appendChild(this.runtime);
     this.form = E('div', { 'class': 'tsg-fields' });
     this.buildForm(); this.root.appendChild(this.form);
-    if (!['diagnostics'].includes(kind)) {
-     this.previewButton = button(this.cfg.managed ? _('预览并应用') : _('预览接管当前配置'), () => this.previewChanges(), true, !this.writable);
-     this.reloadButton = button(_('重新加载配置'), () => this.reloadConfig());
-     this.root.appendChild(E('div', { 'class': 'tsg-toolbar' }, [this.previewButton, this.reloadButton, this.saved]));
+    if (kind !== 'diagnostics' && (kind !== 'overview' || !this.cfg.managed)) {
+     this.previewButton = button(this.cfg.managed ? _('查看变更') : _('预览接管当前配置'), () => this.previewChanges(), true, !this.writable);
+     this.reloadButton = button(_('重新加载'), () => this.reloadConfig());
+     this.savebar = E('div', { 'class': 'tsg-toolbar tsg-savebar' }, [this.saved, this.reloadButton, this.previewButton]);
+     this.root.appendChild(this.savebar);
+     this.updateActions();
     }
     this.root.appendChild(this.preview); this.root.appendChild(this.jobOutput);
     this.renderRuntime();
-    poll.add(() => this.refresh(), 15);
+    if (!this.embedded) poll.add(() => this.refresh(), 15);
     const pending = sessionStorage.getItem('tsg-job');
     if (pending && this.writable) this.watchJob(pending);
-    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.3.1-r1' }), this.root]);
+    if (this.embedded) return this.root;
+    window.addEventListener('beforeunload', event => {
+     if (this.dirty) { event.preventDefault(); event.returnValue = ''; }
+    });
+    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.4.0-r1' }), this.root]);
    },
    refresh: async function() {
     try { this.state = unwrap(await status()); this.renderRuntime(); }
@@ -97,8 +111,16 @@ return baseclass.extend({
    setConfigBusy: function(active) {
     this.configBusy = active;
     Object.values(this.fields).forEach(input => { input.disabled = active || !this.writable || (this.cfg.legacy && !this.cfg.managed); });
-    if (this.previewButton) this.previewButton.disabled = active || !this.writable;
+    this.updateActions();
     if (this.reloadButton) this.reloadButton.disabled = active;
+   },
+   updateActions: function() {
+    if (!this.previewButton) return;
+    const problem = kind === 'access' ? permissions.validate(this.settings) : '';
+    if (this.savebar) this.savebar.hidden = kind === 'overview' && this.cfg.managed;
+    this.previewButton.disabled = !!(this.busy || this.configBusy || !this.writable || problem);
+    this.saved.textContent = problem || (this.dirty ? _('有未应用的修改') : _('配置已加载'));
+    this.saved.setAttribute('class', problem ? 'tsg-danger' : 'tsg-help');
    },
    reloadConfig: async function(discard, fromJob) {
     if (this.configBusy && !fromJob) return;
@@ -110,25 +132,31 @@ return baseclass.extend({
     if (version !== this.draftVersion) return;
     this.cfg = next; this.settings = clone(this.cfg.value); this.fields = {}; this.dirty = false;
     this.draftVersion++; this.previewSequence++;
-    if (this.previewButton) this.previewButton.textContent = this.cfg.managed ? _('预览并应用') : _('预览接管当前配置');
-    dom.content(this.form, []); this.buildForm(); dom.content(this.preview, []); this.saved.textContent = _('配置已加载');
+    if (this.previewButton) this.previewButton.textContent = this.cfg.managed ? _('查看变更') : _('预览接管当前配置');
+    dom.content(this.form, []); this.buildForm(); dom.content(this.preview, []); this.updateActions();
+    if (this.reloadButton) this.reloadButton.textContent = _('重新加载');
+    if (this.runtime) this.renderRuntime();
    },
    draftChanged: function() {
-    this.dirty = true; this.draftVersion++; this.previewSequence++;
-    this.saved.textContent = _('有未应用的修改'); dom.content(this.preview, []);
+    this.dirty = JSON.stringify(this.settings) !== JSON.stringify(this.cfg.value); this.draftVersion++; this.previewSequence++;
+    if (this.reloadButton) this.reloadButton.textContent = this.dirty ? _('放弃修改') : _('重新加载');
+    this.updateActions(); dom.content(this.preview, []);
+    if (!this.busy) dom.content(this.jobOutput, []);
    },
    field: function(group, key, label, type, hint, choices) {
     const value = this.settings[group][key], fieldId = 'tsg-' + group + '-' + key;
     let input;
-    if (type === 'select' || type === 'multi') {
-     input = E('select', { id: fieldId, multiple: type === 'multi' ? '' : null, size: type === 'multi' ? Math.min(5, Math.max(2, choices.length)) : null }, choices.map(([v, name]) => E('option', { value: v, selected: (type === 'multi' ? value.includes(v) : value === v) ? '' : null }, [name])));
+    if (type === 'select') {
+     input = E('select', { id: fieldId }, choices.map(([v, name]) => E('option', { value: v, selected: value === v ? '' : null }, [name])));
     } else if (type === 'list') input = E('textarea', { id: fieldId, rows: Math.max(2, Math.min(5, value.length)), spellcheck: 'false' }, [value.join('\n')]);
     else input = E('input', { id: fieldId, type: type === 'bool' ? 'checkbox' : type, checked: type === 'bool' && value ? '' : null, value: type === 'bool' ? null : value, spellcheck: 'false' });
     input.disabled = this.configBusy || !this.writable || (this.cfg.legacy && !this.cfg.managed);
     if (hint) input.setAttribute('aria-describedby', fieldId + '-hint');
     const changed = () => {
-     if (this.configBusy) return;
-     this.settings[group][key] = type === 'bool' ? input.checked : type === 'number' ? Number(input.value) : type === 'list' ? input.value.split(/[\n,]+/).map(x => x.trim()).filter(Boolean) : type === 'multi' ? Array.from(input.selectedOptions).map(o => o.value) : input.value;
+     if (input.disabled || this.fields[group + '.' + key] !== input) return;
+     const next = type === 'bool' ? input.checked : type === 'number' ? Number(input.value) : type === 'list' ? input.value.split(/[\n,]+/).map(x => x.trim()).filter(Boolean) : input.value;
+     if (JSON.stringify(next) === JSON.stringify(this.settings[group][key])) return;
+     this.settings[group][key] = next;
      if (group === 'access' && key === 'remote_enabled' && input.checked) {
       this.settings.node.accept_routes = true;
       if (this.fields['node.accept_routes']) this.fields['node.accept_routes'].checked = true;
@@ -142,75 +170,19 @@ return baseclass.extend({
     };
     input.addEventListener('change', changed); input.addEventListener('input', changed);
     this.fields[group + '.' + key] = input;
+    if (type === 'bool') {
+     input.setAttribute('class', 'tsg-toggle');
+     const content = [E('label', { for: fieldId }, [label])];
+     if (hint) content.push(E('div', { 'class': 'tsg-caption', id: fieldId + '-hint' }, [hint]));
+     return E('div', { 'class': 'tsg-switch-row' }, [E('div', {}, content), input]);
+    }
     const body = [input];
     if (hint) body.push(E('div', { 'class': 'cbi-value-description', id: fieldId + '-hint' }, [hint]));
     return E('div', { 'class': 'cbi-value' }, [E('label', { 'class': 'cbi-value-title', for: fieldId }, [label]), E('div', { 'class': 'cbi-value-field' }, body)]);
    },
-   inboundEditor: function(ifaces, zones) {
-    const rules = this.settings.access.inbound_rules, list = E('div', { 'class': 'tsg-grants' });
-    const locked = () => this.configBusy || !this.writable || (this.cfg.legacy && !this.cfg.managed);
-    const register = (key, el) => {
-     this.fields['grant.' + key] = el; el.disabled = !!locked(); return el;
-    };
-    const dests = E('datalist', { id: 'tsg-inbound-targets' });
-    this.updateInboundTargets = () => dom.content(dests, this.settings.node.advertise_routes.map(value => E('option', { value })));
-    this.updateInboundTargets();
-    const peers = (this.state.peers || []).flatMap(peer => (peer.ips || []).map(value => E('option', { value, label: peer.hostname })));
-    const sources = E('datalist', { id: 'tsg-inbound-peers' }, peers.concat(E('option', { value: '*', label: _('全部来源') })));
-    const exits = [['', _('选择出口')]].concat(ifaces, zones.map(z => ['@' + z.name, _('整个区域') + ' · ' + z.name]));
-    const row = (rule, i) => {
-     const field = (key, title, choices, placeholder) => {
-      const id = 'tsg-grant-' + i + '-' + key, value = rule[key];
-      const control = choices ? E('select', { id }, choices.map(([v, name]) =>
-       E('option', { value: v, selected: value === v ? '' : null }, [name])))
-       : E('input', { id, type: 'text', spellcheck: 'false', placeholder, value, list: key === 'source' ? sources.id : dests.id });
-      if (choices && !choices.some(([v]) => v === value))
-       control.appendChild(E('option', { value, selected: '' }, [value + _('（已失效）')]));
-      const change = () => {
-       if (locked() || rules[i] !== rule || rule[key] === control.value.trim()) return;
-       rule[key] = control.value.trim(); this.draftChanged();
-      };
-      control.addEventListener('input', change); control.addEventListener('change', change);
-      return E('div', {}, [E('label', { for: id }, [title]), register(i + '.' + key, control)]);
-     };
-     const snat = register(i + '.snat', E('input', {
-      id: 'tsg-grant-' + i + '-snat', type: 'checkbox', checked: rule.snat ? '' : null,
-      'aria-label': _('反向规则 ') + (i + 1) + _(' 启用 SNAT'), 'aria-describedby': 'tsg-snat-help'
-     }));
-     snat.addEventListener('change', () => {
-      if (locked() || rules[i] !== rule || !!rule.snat === snat.checked) return;
-      rule.snat = snat.checked; this.draftChanged();
-     });
-     const remove = button(_('移除'), () => {
-      if (locked() || rules[i] !== rule) return;
-      rules.splice(i, 1); this.draftChanged(); draw();
-     });
-     remove.setAttribute('aria-label', _('移除反向规则 ') + (i + 1));
-     return E('div', { 'class': 'tsg-grant' }, [
-      field('source', _('Tailnet 来源'), null, _('节点 IP 或网段')),
-      field('via', _('本地出口'), exits),
-      field('target', _('本地目标'), null, _('设备 IP 或发布的子网')),
-      E('label', { 'class': 'tsg-grant-snat', for: snat.id }, [snat, _('启用 SNAT')]),
-      register(i + '.remove', remove)
-     ]);
-    };
-    const draw = () => {
-     for (const k of Object.keys(this.fields)) if (k.startsWith('grant.')) delete this.fields[k];
-     const add = button(_('添加允许规则'), () => {
-      if (locked()) return;
-      rules.push({ source: '', via: '', target: '', snat: false }); this.draftChanged(); draw();
-      this.fields['grant.' + (rules.length - 1) + '.source'].focus();
-     });
-     const rows = rules.map(row);
-     if (!rows.length) rows.push(E('p', { 'class': 'tsg-help' }, [_('尚未添加反向允许规则。')]));
-     dom.content(list, rows.concat(E('div', { 'class': 'tsg-toolbar' }, [register('add', add)])));
-    };
-    draw();
-    return E('div', {}, [sources, dests, list]);
-   },
    buildForm: function() {
     const f = this.field.bind(this), sections = [], ifaces = this.cfg.interfaces.filter(x => x.name !== this.settings.access.interface && x.name !== 'loopback').map(x => [x.name, x.name + (x.device ? ' · ' + x.device : '')]);
-    if (kind === 'node') sections.push(section(_('节点设置'), [
+    if (kind === 'node') sections.push(fold(_('本机名称与启动设置'), [
      f('node', 'hostname', _('节点名称'), 'text'), f('node', 'autostart', _('开机启动 Tailscale'), 'bool')
     ]));
     if (kind === 'uplink') {
@@ -225,39 +197,7 @@ return baseclass.extend({
      ]));
      sections.push(E('details', {}, [E('summary', {}, [_('高级路由设置')]), f('uplink', 'table', _('专用路由表'), 'number', _('应用前检查资源冲突；不能使用 DNSRouter 的表 202。'))]));
     }
-    if (kind === 'access') {
-     const zones = this.cfg.zones.filter(z => z.name !== this.settings.access.zone);
-     sections.push(section(_('本地网络 → Tailnet'), [
-      f('access', 'lan_enabled', _('允许访问 Tailnet 节点'), 'bool', _('使用 IPv4 转发和 SNAT，远端 ACL 看到路由器身份。')),
-      f('access', 'sources', _('本地来源接口'), 'multi', _('适用于访问 Tailnet 节点和远端子网。修改此处不会放行反向访问。'), ifaces),
-      f('access', 'targets', _('Tailnet 目标网段'), 'list', _('范围必须位于 100.64.0.0/10 内。每行一个 CIDR。'))
-     ]));
-     sections.push(section(_('LAN 访问远端子网'), [
-      f('access', 'remote_enabled', _('自动放行远端子网'), 'bool', _('使用上方选定的 LAN / VLAN，自动同步远端 IPv4 子网的转发与 SNAT。启用时同时接受远端路由；远端 ACL 使用路由器身份。')),
-      f('access', 'remote_exclude', _('额外排除网段'), 'list', _('每行一个 IPv4 CIDR。与本地非默认路由、本机发布网段、本地优先网段或此列表重叠时，整条远端路由不自动放行。'))
-     ]));
-     const inbound = [
-      f('node', 'advertise_routes', _('本机发布的子网'), 'list', _('每行一个 CIDR。发布后仍需控制台批准。新增网段不会自动添加允许规则。')),
-      f('access', 'subnet_access', _('启用反向允许规则'), 'bool', _('关闭并应用后保留设置，撤销反向放行和配套 SNAT。已建立连接的回包、手工规则和路由器服务单独处理。'))
-     ];
-     if (this.cfg.legacy_inbound) inbound.push(notice(_('此处列出了旧版已托管的反向授权。应用后将独立保存。请核对带 * 的来源和整个区域的授权范围。')));
-     inbound.push(E('p', { 'class': 'tsg-help' }, [_('每行单独生效。来源可填节点 IP、Tailnet 网段或 *（全部来源）。目标必须在本机发布的子网内。选择接口可限定具体 VLAN。')]));
-     inbound.push(E('p', { 'class': 'tsg-help', id: 'tsg-snat-help' }, [_('目标设备也运行 Tailscale 或回程走其他网关时，可启用 SNAT 让回复经本网关返回。目标设备将看到网关出口地址。来源为 * 时仅转换 Tailnet 节点地址。')]));
-     inbound.push(this.inboundEditor(ifaces, zones));
-     sections.push(section(_('Tailnet → 本地网络'), inbound));
-     sections.push(section(_('路由器服务与互联网出口'), [
-      f('access', 'router_access', _('允许 Tailnet 访问路由器服务'), 'bool', _('只控制访问路由器本机的入站策略。')),
-      f('node', 'advertise_exit', _('提供 Exit Node'), 'bool'),
-      f('access', 'internet_zones', _('互联网出口区域'), 'multi', _('发布子网仍按反向规则授权。互联网出口沿用区域的 IPv4 NAT，插件维护 IPv6 NAT。'), zones.map(z => [z.name, z.name]))
-     ]));
-     sections.push(section(_('路由接收与本地网络'), [
-      f('node', 'accept_routes', _('接受远端子网路由'), 'bool', _('由 Tailscale 维护路由。关闭时也会关闭 LAN 远端子网访问。')),
-      f('access', 'local_routes', _('优先使用本地路由的网段'), 'list', _('例如办公室网段。检查与 Tailnet 路由是否重叠。'))
-     ]));
-     sections.push(E('details', {}, [E('summary', {}, [_('Tailscale 接口与防火墙区域')]),
-      f('access', 'interface', _('逻辑接口'), 'text'), f('access', 'device', _('网络设备'), 'text'), f('access', 'zone', _('专用防火墙区域'), 'text')
-     ]));
-    }
+    if (kind === 'access') sections.push(...permissions.build(this, ifaces));
     if (kind === 'dns') sections.push(section(_('同步设置'), [
      f('dns', 'mode', _('运行方式'), 'select', _('暂停保留规则；关闭会移除插件托管的规则，保留手工配置。'), [['sync', _('自动同步')], ['paused', _('暂停更新，保留规则')], ['off', _('关闭并清理托管规则')]]),
      f('dns', 'instance', _('dnsmasq 实例'), 'select', _('使用其他 DNS 服务或已关闭 DNS 的实例需要单独适配。'), [['', _('请选择')]].concat(this.cfg.dnsmasq.map(x => [x.name, x.name + ' · ' + x.domain + ' · :' + x.port]))),
@@ -275,7 +215,7 @@ return baseclass.extend({
      ]));
      this.logBox = E('div'); sections.push(section(_('日志'), [this.logBox]));
      sections.push(button(_('导出排障信息'), () => {
-      const data = { exported_at: new Date().toISOString(), version: '0.3.1-r1', status: this.state, configuration: this.cfg.value };
+      const data = { exported_at: new Date().toISOString(), version: '0.4.0-r1', status: this.state, configuration: this.cfg.value };
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const a = E('a', { href: url, download: 'tailscale-gateway-diagnostics.json' }); document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -287,47 +227,85 @@ return baseclass.extend({
     const s = this.state, sections = [], age = Date.now() / 1000 - (s.checked_at || 0), n = s.node || {}, up = s.uplink || {}, dns = s.dns || {};
     if (this.cfg.legacy && !this.cfg.managed) sections.push(notice(_('检测到旧后台服务。首次按现有配置接管，完成后即可调整设置。')));
     if (age > 90) sections.push(notice(_('状态已过期，请检查后台采集服务。'), true));
-    if (s.recovery) sections.push(notice(_('上一次应用需要恢复，请到诊断页面处理。'), true));
+    if (s.recovery) sections.push(notice(_('上一次应用需要恢复，请到「高级设置」的「诊断与日志」处理。'), true));
     if ((s.drift || []).length) sections.push(notice(_('检测到外部修改：') + s.drift.join(', '), true));
-    if (kind === 'overview') {
-     sections.push(facts([
-      [_('节点'), (n.hostname || '—') + ' · ' + (n.state === 'Running' ? (n.online ? _('已连接') : _('运行中，协调状态离线')) : text(n.state))],
-      [_('网关管理'), s.managed ? _('已接管') : _('观察模式')],
-      [_('Tailscale IPv4 出口'), up.active === 'system' ? _('系统路由') : text(up.active)],
-      [_('Tailscale IPv6 出口'), up.ipv6 === 'blocked' ? _('优先 IPv6 不可用，专用表已阻断') : up.ipv6 === 'system' ? _('系统路由') : text(up.ipv6)],
-      [_('DNS 最近成功'), when(dns.last_success)], [_('采集时间'), when(s.checked_at)]
+    if (kind === 'overview' || kind === 'node') {
+     const peers = s.peers || [], online = peers.filter(p => p.online).length;
+     const connected = n.state === 'Running' && n.online;
+     const state = n.state === 'Running' ? (connected ? _('已连接') : _('运行中，协调状态离线')) : text(n.state);
+     sections.push(E('div', { 'class': 'tsg-status' }, [
+      E('div', {}, [
+       E('strong', {}, [n.hostname || _('本机')]),
+       E('span', { 'class': connected ? 'tsg-online' : 'tsg-offline' }, [state])
+      ]),
+      E('span', { 'class': 'tsg-help' }, [(s.managed ? _('已接管') : _('观察模式')) + ' · ' + when(s.checked_at)])
      ]));
-     if (s.memory) sections.push(section(_('内存保护'), [facts([
-      [_('Tailscale 当前占用'), bytes(s.memory.process ? s.memory.process.rss_kib * 1024 : null)],
-      [_('系统可用内存'), bytes(s.memory.system.available_kib == null ? null : s.memory.system.available_kib * 1024)],
-      [_('保护状态'), s.memory.value.enabled ? (s.memory.service.running ? _('保护运行中') : _('保护未运行')) : _('已关闭')]
-     ]), link('memory', _('管理内存保护'))]));
-     if ((s.warnings || []).length) sections.push(section(_('需要留意'), s.warnings.map(x => E('p', {}, [x]))));
-     sections.push(section(_('当前网络'), [this.interfaceTable()]));
-     sections.push(E('div', { 'class': 'tsg-toolbar' }, [link('access', _('管理访问与路由')), link('dns', _('管理 DNS')), link('diagnostics', _('打开诊断'))]));
-    }
-    if (kind === 'node') {
-     sections.push(facts([[_('运行状态'), n.state], [_('Tailscale 地址'), E('div', {}, (n.ips || []).map(copyable))], [_('完整 DNS 名'), copyable(n.dns_name)], [_('版本'), n.version]]));
-     sections.push(E('div', { 'class': 'tsg-toolbar' }, [
-      button(_('登录'), () => this.confirmNode('login', _('开始浏览器登录流程。')), true, !this.writable),
-      button(_('连接'), () => this.startJob('node_action', { action: 'connect' }), false, !this.writable),
-      button(_('断开'), () => this.confirmNode('disconnect', _('断开后，LAN 到 Tailnet 和本机 Exit Node 将暂时不可用。')), false, !this.writable),
-      button(_('启动服务'), () => this.startJob('node_action', { action: 'start' }), false, !this.writable),
-      button(_('停止服务'), () => this.confirmNode('stop', _('停止 tailscaled 会中断经本机的 Tailscale 连接。')), false, !this.writable),
-      button(_('注销'), () => this.confirmNode('logout', _('注销后需要重新登录；经本机的 Tailnet 访问将中断。')), false, !this.writable)
-     ]));
-     if ((n.health || []).length) sections.push(section(_('Tailscale 提示'), n.health.map(x => E('p', {}, [x]))));
-     const names = { idle: _('空闲，未判断当前路径'), direct4: _('IPv4 直连'), direct6: _('IPv6 直连'), relay: _('中继'), unknown: _('未知') };
-     sections.push(section(_('Peers'), [table([_('设备'), _('地址'), _('在线'), _('当前路径'), _('接收 / 发送'), _('检查')], (s.peers || []).map(p => [
-      p.hostname, copyable(p.ips[0]), p.online ? _('在线') : _('离线'), names[p.path] + (p.relay ? ' · ' + p.relay : ''),
-      bytes(p.rx) + ' / ' + bytes(p.tx),
-      button(_('Ping'), () => this.startJob('diagnose', { kind: 'ping', target: p.ips[0] }), false, !this.writable || !p.ips.length)
-     ]))]));
+     if (kind === 'overview') {
+      const access = this.cfg.value.access, count = (access.inbound_rules || []).length;
+      const item = (key, title, detail) => {
+       const anchor = link(key, title);
+       anchor.appendChild(E('strong', {}, [detail]));
+       return anchor;
+      };
+      sections.push(E('div', { 'class': 'tsg-metrics' }, [
+       item('node', _('设备'), online + ' / ' + peers.length + _(' 在线')),
+       item('access', _('Tailnet 访问本地'), access.subnet_access ? count + _(' 条授权') : _('已关闭')),
+       item('dns', _('DNS 最近成功'), when(dns.last_success))
+      ]));
+      if ((s.warnings || []).length) sections.push(section(_('需要留意'), s.warnings.map(x => E('p', {}, [x]))));
+      sections.push(facts([
+       [_('Tailscale IPv4 出口'), up.active === 'system' ? _('系统路由') : text(up.active)],
+       [_('Tailscale IPv6 出口'), up.ipv6 === 'blocked' ? _('优先 IPv6 不可用，专用表已阻断') : up.ipv6 === 'system' ? _('系统路由') : text(up.ipv6)],
+       [_('本地访问 Tailnet 节点'), access.lan_enabled ? access.sources.join('、') || _('未选择来源') : _('已关闭')],
+       [_('本地访问远端子网'), access.remote_enabled ? _('已开启') : _('已关闭')]
+      ]));
+      sections.push(fold(_('当前网络'), [this.interfaceTable()]));
+      if (s.memory) sections.push(fold(_('内存保护'), [facts([
+       [_('Tailscale 当前占用'), bytes(s.memory.process ? s.memory.process.rss_kib * 1024 : null)],
+       [_('系统可用内存'), bytes(s.memory.system.available_kib == null ? null : s.memory.system.available_kib * 1024)],
+       [_('保护状态'), s.memory.value.enabled ? (s.memory.service.running ? _('保护运行中') : _('保护未运行')) : _('已关闭')]
+      ]), link('memory', _('管理内存保护'))]));
+      sections.push(E('div', { 'class': 'tsg-toolbar' }, [link('uplink', _('上联策略')), link('diagnostics', _('诊断与日志'))]));
+     } else {
+      if ((n.health || []).length) sections.push(section(_('Tailscale 提示'), n.health.map(x => E('p', {}, [x]))));
+      const controls = fold(_('本机信息与连接管理'), [
+       facts([[_('Tailscale 地址'), E('div', {}, (n.ips || []).map(copyable))], [_('完整 DNS 名'), copyable(n.dns_name)], [_('版本'), n.version]]),
+       E('div', { 'class': 'tsg-toolbar' }, [
+        button(_('登录'), () => this.confirmNode('login', _('开始浏览器登录流程。')), !connected, !this.writable),
+        button(_('连接'), () => this.startJob('node_action', { action: 'connect' }), false, !this.writable),
+        button(_('断开'), () => this.confirmNode('disconnect', _('断开后，LAN 到 Tailnet 和本机 Exit Node 将暂时不可用。')), false, !this.writable),
+        button(_('启动服务'), () => this.startJob('node_action', { action: 'start' }), false, !this.writable),
+        button(_('停止服务'), () => this.confirmNode('stop', _('停止 tailscaled 会中断经本机的 Tailscale 连接。')), false, !this.writable),
+        button(_('注销'), () => this.confirmNode('logout', _('注销后需要重新登录，经本机的 Tailnet 访问将中断。')), false, !this.writable)
+       ])
+      ]);
+      controls.open = !connected;
+      sections.push(controls);
+      const names = { idle: _('空闲'), direct4: _('IPv4 直连'), direct6: _('IPv6 直连'), relay: _('中继'), unknown: _('未知') };
+      const devices = peers.slice().sort((a, b) => Number(b.online) - Number(a.online)).map(peer => {
+       const ip = (peer.ips || [])[0];
+       return E('div', { 'class': 'tsg-peer' }, [
+        E('div', {}, [
+         E('strong', {}, [peer.hostname || text(ip)]),
+         E('span', { 'class': peer.online ? 'tsg-online' : 'tsg-offline' }, [peer.online ? _('在线') : _('离线')])
+        ]),
+        copyable(ip),
+        E('div', {}, [names[peer.path] || names.unknown, peer.relay ? ' · ' + peer.relay : '',
+         E('div', { 'class': 'tsg-caption' }, [_('接收 ') + bytes(peer.rx) + _(' · 发送 ') + bytes(peer.tx)])]),
+        button(_('Ping'), () => this.startJob('diagnose', { kind: 'ping', target: ip }), false, !this.writable || !ip)
+       ]);
+      });
+      sections.push(section(_('Tailnet 设备') + ' · ' + online + ' / ' + peers.length + _(' 在线'),
+       devices.length ? devices : [E('p', {}, [_('尚未发现其他设备。')])]));
+     }
     }
     if (kind === 'uplink') {
-     sections.push(facts([[_('IPv4 实际出口'), up.active], [_('IPv6 实际出口'), up.ipv6], [_('IPv4 连续成功 / 失败'), text(up.successes) + ' / ' + text(up.failures)], [_('IPv6 连续成功 / 失败'), text(up.ipv6_successes) + ' / ' + text(up.ipv6_failures)], [_('最近探测'), when(up.checked_at)]]));
+     sections.push(facts([[_('IPv4 实际出口'), up.active], [_('IPv6 实际出口'), up.ipv6]]));
      if (up.error) sections.push(notice(up.error, true));
-     sections.push(section(_('系统上联'), [this.interfaceTable(), E('a', { href: L.url('admin/network/network') }, [_('在网络设置中调整普通上网优先级')])]));
+     sections.push(fold(_('探测记录与系统上联'), [
+      facts([[_('IPv4 连续成功 / 失败'), text(up.successes) + ' / ' + text(up.failures)], [_('IPv6 连续成功 / 失败'), text(up.ipv6_successes) + ' / ' + text(up.ipv6_failures)], [_('最近探测'), when(up.checked_at)]]),
+      this.interfaceTable(), E('a', { href: L.url('admin/network/network') }, [_('在网络设置中调整普通上网优先级')])
+     ]));
     }
     if (kind === 'access') {
      const remote = s.subnets || {}, stale = Date.now() / 1000 - (remote.checked_at || 0) > (remote.poll_seconds || 300) * 2 + 30;
@@ -339,22 +317,28 @@ return baseclass.extend({
       }
       return [E('span', { 'class': 'tsg-address' }, [r.cidr]), label, r.peers.join(', '), reason];
      });
-     sections.push(section(_('远端子网状态'), [
-      E('p', {}, [remote.enabled ? _('自动同步已启用 · 最近检查：') + when(remote.checked_at) : _('自动同步未启用；下方可开启 LAN 访问。')]),
-      remote.enabled && remote.error ? notice(remote.error, true) : null,
-      remote.enabled && stale ? notice(_('子网同步状态已过期，请检查后台服务或立即同步。'), true) : null,
+     if (remote.enabled && remote.error) sections.push(notice(remote.error, true));
+     if (remote.enabled && stale) sections.push(notice(_('子网同步状态已过期，请检查后台服务或立即同步。'), true));
+     const report = E('div', {}, [
+      E('p', {}, [remote.enabled ? _('自动同步已启用 · 最近检查：') + when(remote.checked_at) : _('自动同步未启用。')]),
       rows.length ? table([_('网段'), _('状态'), _('子网路由器'), _('说明')], rows) : E('p', {}, [_('尚未发现远端 IPv4 子网。请在远端节点发布路由，并在 Tailscale 控制台批准。')]),
       E('p', { 'class': 'tsg-help' }, [_('路由变化时同步，每 300 秒兜底核对；未变化时不重写规则。路由撤回后保留出口保护，防止已识别网段转走其他上联；排除网段或关闭功能会清除对应保护。已放行表示规则就绪，连通性仍受远端服务和 ACL 限制。')]),
       button(_('立即同步子网'), () => this.startJob('subnet_sync', {}), false, !this.writable || !remote.enabled || this.busy)
-     ]));
+     ]);
+     if (this.remoteStatus) dom.content(this.remoteStatus, report);
+     else sections.push(report);
     }
     if (kind === 'dns') {
      const names = { unchanged: _('规则已一致'), updated: _('已更新规则'), error: _('同步失败，保留有效规则'), deferred: _('等待其他配置编辑完成') };
      const modes = { sync: _('自动同步'), paused: _('暂停更新，保留规则'), off: _('已关闭') };
-     sections.push(facts([[_('运行方式'), modes[dns.mode] || text(dns.mode)], [_('状态'), names[dns.state] || text(dns.state)], [_('详情'), dns.reason], [_('最近检查'), when(dns.checked_at)], [_('最近成功'), when(dns.last_success)], [_('最近变更'), when(dns.last_change)]]));
+     sections.push(facts([[_('运行方式'), modes[dns.mode] || text(dns.mode)], [_('状态'), names[dns.state] || text(dns.state)], [_('最近成功'), when(dns.last_success)]]));
+     if (dns.state === 'error' && dns.reason) sections.push(notice(dns.reason, true));
      const instance = this.cfg.dnsmasq.find(x => x.name === this.cfg.value.dns.instance);
-     sections.push(E('p', {}, [_('原有默认上游：') + ((instance && (instance.servers || []).filter(x => !x.startsWith('/')).join(', ')) || _('按现有 dnsmasq 配置'))]));
-     sections.push(section(_('当前托管规则'), [table([_('域名及子域名'), _('DNS 上游')], (dns.rules || []).map(rule => { const parts = rule.split('/'); return [parts[1], parts.slice(2).join('/')]; }))]));
+     sections.push(fold(_('同步详情与托管规则'), [
+      facts([[_('详情'), dns.reason], [_('最近检查'), when(dns.checked_at)], [_('最近变更'), when(dns.last_change)]]),
+      E('p', {}, [_('原有默认上游：') + ((instance && (instance.servers || []).filter(x => !x.startsWith('/')).join(', ')) || _('按现有 dnsmasq 配置'))]),
+      table([_('域名及子域名'), _('DNS 上游')], (dns.rules || []).map(rule => { const parts = rule.split('/'); return [parts[1], parts.slice(2).join('/')]; }))
+     ]));
      sections.push(E('div', { 'class': 'tsg-toolbar' }, [button(_('立即同步'), () => this.startJob('dns_sync', {}), false, !this.writable || !s.managed || this.cfg.value.dns.mode !== 'sync'), button(_('预览生成规则'), () => this.startJob('dns_sync', { preview: true }), false, !this.writable || !s.managed || this.cfg.value.dns.mode !== 'sync')]));
     }
     if (kind === 'diagnostics') {
@@ -375,7 +359,21 @@ return baseclass.extend({
       } catch (e) { dom.content(this.preview, notice(e.message, true)); }
      }, false, !this.writable));
     }
+    // Preserve disclosures across background refreshes, including keyboard navigation.
+    const previous = this.runtime.querySelectorAll?.('details') || [];
+    const expanded = new Map(Array.from(previous, el => [el.firstChild.textContent, el.open]));
+    const active = globalThis.document?.activeElement;
+    const focus = Array.from(this.runtime.querySelectorAll?.('summary, button, a') || []).indexOf(active);
     dom.content(this.runtime, sections);
+    for (const el of this.runtime.querySelectorAll?.('details') || []) {
+     const label = el.firstChild.textContent;
+     if (expanded.has(label)) el.open = expanded.get(label);
+    }
+    if (focus >= 0) {
+     const next = this.runtime.querySelectorAll('summary, button, a')[focus];
+     if (next?.textContent === active.textContent && next.closest('.tsg-peer')?.querySelector('.tsg-address')?.textContent ===
+        active.closest('.tsg-peer')?.querySelector('.tsg-address')?.textContent) next.focus({ preventScroll: true });
+    }
    },
    interfaceTable: function() {
     return table([_('接口'), _('状态'), _('设备'), _('IPv4'), _('默认路由 metric')], (this.state.interfaces || []).filter(x => x.interface !== 'loopback').map(x => [x.interface, x.up ? _('已连接') : _('未连接'), x.l3_device, (x['ipv4-address'] || []).map(a => a.address + '/' + a.mask).join(', '), x.metric]));
@@ -385,7 +383,7 @@ return baseclass.extend({
     ui.showModal(title, [E('p', {}, [message]), E('div', { 'class': 'tsg-toolbar' }, [button(_('取消'), () => ui.hideModal()), button(_('确认执行'), () => { ui.hideModal(); return this.startJob(operation, data); }, true)])]);
    },
    previewChanges: async function(replaceSnat) {
-    if (this.configBusy) return;
+    if (this.busy || this.configBusy || !this.writable || (kind === 'access' && permissions.validate(this.settings))) return;
     const sequence = ++this.previewSequence, version = this.draftVersion;
     try {
      const input = { revision: this.cfg.revision, value: clone(this.settings), adopt: !this.cfg.managed };
@@ -393,27 +391,37 @@ return baseclass.extend({
      const data = unwrap(await plan(input));
      if (sequence !== this.previewSequence || version !== this.draftVersion) return;
      const changes = data.diffs.map(x => [x.resource, E('pre', {}, [JSON.stringify(x.before, null, 2)]), E('pre', {}, [JSON.stringify(x.after, null, 2)])]);
+     const lines = summary.describe(data, this.cfg.value, input.value);
      const replacements = replaceSnat
       ? [button(_('保留手工 SNAT 并重新预览'), () => this.previewChanges())]
       : (data.snat_candidates || []).map(s => button(_('预览替换手工 SNAT · ') + s.label, () => this.previewChanges(s.id)));
-     dom.content(this.preview, section(_('应用预览'), [
-      E('p', {}, [data.adopt ? _('将接管当前配置并交接旧后台服务。Tailscale 身份保留。') : _('以下配置将在校验后应用。')]),
-      changes.length ? table([_('资源'), _('现有'), _('应用后')], changes) : E('p', {}, [_('现有规则无需改变。')]),
-      E('ul', {}, data.impacts.map(x => E('li', {}, [x]))), E('ul', {}, data.warnings.map(x => E('li', {}, [x]))),
+     dom.content(this.preview, section(_('确认变更'), [
+      data.adopt ? notice(_('将接管当前配置并交接旧后台服务，保留 Tailscale 身份。')) : null,
+      lines.length ? E('ul', { 'class': 'tsg-summary' }, lines.map(x => E('li', {}, [x]))) : E('p', {}, [_('现有规则无需改变。')]),
+      data.impacts?.length ? E('ul', { 'class': 'tsg-impacts' }, data.impacts.map(x => E('li', {}, [x]))) : null,
+      data.warnings?.length ? E('ul', { 'class': 'tsg-warnings', role: 'status' }, data.warnings.map(x => E('li', {}, [x]))) : null,
+      changes.length ? fold(_('技术详情') + ' · ' + changes.length, [table([_('资源'), _('现有'), _('应用后')], changes)]) : null,
       ...replacements,
       E('div', { 'class': 'tsg-toolbar' }, [button(_('取消'), () => { this.previewSequence++; dom.content(this.preview, []); }), button(data.adopt ? _('接管并应用') : _('保存并应用'), () => {
        if (sequence !== this.previewSequence || version !== this.draftVersion || input.revision !== this.cfg.revision) {
         dom.content(this.preview, notice(_('设置已变化，请重新预览。'), true)); return;
        }
        return this.startJob('apply', input);
-      }, true, !this.writable || this.busy)])
+      }, true, !this.writable || !(data.adopt || changes.length || this.cfg.legacy_inbound))])
      ]));
      this.preview.scrollIntoView({ block: 'nearest' });
-    } catch (e) { if (sequence === this.previewSequence && version === this.draftVersion) dom.content(this.preview, notice(e.message, true)); }
+    } catch (e) {
+     if (sequence !== this.previewSequence || version !== this.draftVersion) return;
+     const match = /^反向规则 (\d+)：/.exec(e.message);
+     if (match && this.showInboundError) this.showInboundError(Number(match[1]) - 1);
+     dom.content(this.preview, notice(e.message, true));
+     this.preview.scrollIntoView({ block: 'nearest' });
+    }
    },
    startJob: async function(operation, data) {
-    if (this.busy) return;
+    if (this.busy || !this.writable) return;
     this.busy = true;
+    this.updateActions();
     if (configActions.includes(operation)) this.setConfigBusy(true);
     try {
      const job = unwrap(await writes[operation](data));
@@ -424,7 +432,7 @@ return baseclass.extend({
    watchJob: async function(id) {
     this.busy = true;
     this.setConfigBusy(true);
-    dom.content(this.jobOutput, notice(_('后台操作进行中，可离开此页面。操作记录：') + id));
+    dom.content(this.jobOutput, notice(_('后台操作进行中，请勿重复提交。操作记录：') + id));
     const started = Date.now();
     try {
      let result;
