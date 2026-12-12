@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { GUARD, KNOWN, subnet_guard, known_subnets, discover_subnets, sync_subnets } from './subnets.uc';
-import { ROOT, RUN, STATE, ensure, run, command_json, read_json, save_json, config_cursor, section, equal, stable, revision, pending_edits, uuid } from './common.uc';
+import { ROOT, RUN, STATE, ensure, run, command_json, read_json, save_json, config_cursor, section, clean, equal, stable, revision, pending_edits, uuid } from './common.uc';
 import { configuration, collect, native_preferences } from './state.uc';
 import { make_plan, release_plan, store_config } from './planner.uc';
 
@@ -134,6 +134,13 @@ export function apply_config(input, jobid, release) {
 			if (fs.writefile(work + '/config/' + pkg, text) == null) die('Cannot stage ' + pkg);
 		}
 		let c = config_cursor(work + '/config', work + '/save');
+		// Resolve anonymous sections before any reordering. The transaction
+		// snapshots the full firewall, including the explicitly replaced NAT.
+		if (plan.replacement) {
+			let name = plan.replacement.name;
+			if (!equal(clean(c.get_all('firewall', name)), plan.replacement) || !c.delete('firewall', name))
+				die('手工 SNAT 已变化，请刷新后重试。');
+		}
 		for (let old in plan.previous.resources || []) c.delete(old.package, old.name);
 		for (let r in plan.resources) {
 			c.delete(r.package, r.name);

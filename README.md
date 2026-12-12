@@ -7,15 +7,15 @@
 - `tailscale-gateway`：配置规划与事务、上联监测、远端子网同步、DNS 同步、状态采集与内存保护。
 - `luci-app-tailscale-gateway`：概览、节点与连接、上联策略、访问与路由、DNS、内存保护、诊断与日志。
 
-当前版本 `0.3.0-r1`。本版在 OpenWrt 25.12.6 上进行了隔离测试和配置预览，早期版本在 OpenWrt SNAPSHOT 上部署过。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
+当前版本 `0.3.1-r1`。本版在 OpenWrt 25.12.6 上进行了隔离测试和配置预览，早期版本在 OpenWrt SNAPSHOT 上部署过。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
 
 ## 安装
 
 从 [GitHub Releases](https://github.com/xiaoliu-heng/luci-app-tailscale-gateway/releases) 下载同一版本的两个 APK 和 `SHA256SUMS`（也可按下文从源码构建到 `dist/`），核对校验值后将两个 APK 放到目标路由器。在依赖已安装时运行：
 
 ```sh
-apk verify --allow-untrusted /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/luci-app-tailscale-gateway-0.3.0-r1.apk
-apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/luci-app-tailscale-gateway-0.3.0-r1.apk
+apk verify --allow-untrusted /tmp/tailscale-gateway-0.3.1-r1.apk /tmp/luci-app-tailscale-gateway-0.3.1-r1.apk
+apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.3.1-r1.apk /tmp/luci-app-tailscale-gateway-0.3.1-r1.apk
 ```
 
 这些是本地构建、未签名的包，`--allow-untrusted` 仅作用于本次安装，不修改全局信任配置。其他路由器可先从自己的 OpenWrt 软件源安装依赖，再安装本地包。
@@ -31,7 +31,7 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/
 | 概览 | 节点状态、实际出口、DNS 最近成功、当前接口和配置漂移 |
 | 节点与连接 | 登录、连接、断开、服务启停、注销；Peer 地址、直连/中继/空闲、流量与 Ping |
 | 上联策略 | 分别选择 IPv4/IPv6 优先接口，探测与失败/恢复阈值，专用路由表 |
-| 访问与路由 | 独立的双向授权、IPv4 SNAT、远端子网、Exit Node、子网发布和本地路由例外 |
+| 访问与路由 | 独立的双向授权、逐条反向 SNAT、远端子网、Exit Node、子网发布和本地路由例外 |
 | DNS | MagicDNS 与 Split DNS 条件同步、实例选择、暂停、清理、手动同步与生成预览 |
 | 内存保护 | 当前 RSS、进程历史峰值、系统可用内存、回收结果；独立开关、阈值、检查间隔与冷却时间 |
 | 诊断与日志 | 路由、DNS、netcheck、fw4、服务状态、日志、导出、最近应用回滚和撤销接管 |
@@ -45,7 +45,7 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/
 | 发起方向 | 允许范围 | 关闭后的行为 |
 | --- | --- | --- |
 | 本地网络 → Tailnet | 选择本地来源接口和 Tailnet 目标网段。远端子网另有开关，沿用本地来源接口 | 撤销对应的 IPv4 转发与 SNAT，保留反向授权 |
-| Tailnet → 本地网络 | 每条规则单独指定来源 IP 或网段、本地出口和本地目标 | 撤销插件的反向允许规则，保留规则内容、子网发布和本地发起的访问 |
+| Tailnet → 本地网络 | 每条规则单独指定来源、本地出口、目标和是否启用 SNAT | 撤销反向放行和配套 SNAT，保留各行设置、子网发布和本地发起的访问 |
 
 **本地发起访问** 仅支持 IPv4。启用后使用 SNAT，远端 ACL 看到网关的 Tailnet 身份。修改本地来源接口不会改变反向允许规则。
 
@@ -60,7 +60,17 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/
 - 选择具体接口时，规则同时匹配目标区域和实际出口设备。多个 VLAN 共享同一区域时可以只放行其中一个。若修改了接口对应的设备，请重新预览并应用。
 - 选择“整个区域”时，规则按区域和目标地址匹配。选用这项前请确认区域中的所有出口都符合预期。
 - 访问路由器本机由“允许 Tailnet 访问路由器服务”控制。提供 Exit Node 时，发布子网的反向限制优先于插件的互联网通用转发。预览会提示新增的限制和可能影响结果的手工规则。
-- 反向规则允许匹配地址的所有协议，不自动增加反向 SNAT。请确认本地设备有回程路由。需要按端口限制或做特殊 SNAT 时，请核对现有 fw4 规则和顺序。
+- 反向规则允许匹配地址的所有协议。需要限制端口时，请核对现有 fw4 规则和顺序。
+
+### 反向访问的回程与 SNAT
+
+默认保留来源地址。目标设备也运行 Tailscale，或回包经其他网关离开时，可在对应行勾选 **启用 SNAT**。目标设备会看到网关的出口 IP，无法通过来源 IP 区分原始节点。请先确认本地防火墙和日志对该地址的处理。
+
+- 勾选后，插件为该行生成一条 IPv4 或 IPv6 MASQUERADE 规则，匹配来源、目标、出口区域以及选定的出口设备。来源选 `*` 时，SNAT 只匹配 `100.64.0.0/10` 或 `fd7a:115c:a1e0::/48`，不会把普通 LAN 客户端一并转换。
+- 取消勾选只撤销该行的 SNAT，保留放行。删除该行会一并移除放行和 SNAT。其他重叠规则、出口区域的地址伪装以及已建立的连接仍可能影响结果。请用新连接验证。
+- 已有手工 MASQUERADE 时，先勾选 SNAT，再点击 **预览并应用**。对于来源、目标、协议和区域匹配的简单规则，可点 **预览替换手工 SNAT**。核对删除和新增的差异，再保存。原规则覆盖整个区域而新规则选择单个接口时，转换范围会缩小到该接口。未选中的规则会保留。带端口、时间等附加条件的规则不会自动替换。
+
+**从 0.3.0 升级** 时同时更新两个软件包并刷新页面。原有三列授权和新建规则均默认关闭 SNAT。启用后在对应 UCI 行末追加 `snat`，例如 `list inbound_rules '100.96.0.7/32 lab 192.0.2.10/32 snat'`。回退软件包前，先回滚替换事务或清除所有行的 SNAT 标志并应用，确认回程可用。
 
 **从 0.2.x 升级** 时一起升级两个包并重新加载页面。在首次保存前，页面按旧版所有权记录中的实际允许规则显示反向授权，保留原有区域和目的网段。检查 `*`、整个区域及手工例外后预览并应用。保存后使用 UCI schema 2，`access.sources` 只用于本地方向，`access.inbound_rules` 每行保存一条反向授权，格式为 `来源 出口 目标`。接口用逻辑接口名，区域用 `@区域名`。手工规则不会被自动接管或删除，可能继续放行或阻断访问。旧版不知道新字段，回退软件包前先回滚配置。
 

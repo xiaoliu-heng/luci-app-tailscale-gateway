@@ -84,12 +84,51 @@ async function test(name, fn) { await fn(); console.log('PASS ' + name); count++
   p.fields['grant.0.remove'].click(); assert.equal(p.settings.access.inbound_rules.length, 1);
   p.setConfigBusy(false); assert.equal(p.fields['grant.0.source'].disabled, false);
  });
+ await test('SNAT is per peer, invalidates stale previews and follows rows after deletion', async () => {
+  const p = page('access', policy());
+  handlers.plan = async () => plan;
+  await p.previewChanges();
+  const stale = buttons(p.preview).find(b => b.children[0] === '保存并应用');
+  let applied = false; p.startJob = () => { applied = true; };
+  const snat = p.fields['grant.0.snat'];
+  assert.equal(snat.type, 'checkbox'); assert.equal(!!snat.checked, false);
+  snat.checked = true; snat.listeners.change();
+  await stale.click(); assert.equal(applied, false);
+  let payload; handlers.plan = async data => { payload = data; return plan; };
+  await p.previewChanges();
+  assert.equal(payload.value.access.inbound_rules[0].snat, true);
+  assert.equal(payload.value.access.lan_enabled, true);
+  p.fields['grant.add'].click();
+  assert.equal(p.settings.access.inbound_rules[1].snat, false);
+  assert.equal(p.fields['grant.0.snat'].attrs.checked, '');
+  p.fields['grant.0.remove'].click();
+  snat.checked = false; snat.listeners.change();
+  assert.equal(p.settings.access.inbound_rules[0].snat, false);
+  p.setConfigBusy(true); assert.equal(p.fields['grant.0.snat'].disabled, true);
+ });
+ await test('replacing a matching manual SNAT requires a new preview and explicit confirmation', async () => {
+  const p = page('access', policy()), calls = [];
+  handlers.plan = async data => {
+   calls.push(data);
+   return ok({...plan.data, snat_candidates:[{id:'manual',label:'fixture'}]});
+  };
+  let applied; p.startJob = (method, data) => { applied = data; };
+  await p.previewChanges(); assert.equal(calls[0].replace_snat, undefined);
+  await buttons(p.preview).find(b => b.children[0].includes('预览替换')).click();
+  assert.equal(calls[1].replace_snat, 'manual'); assert.equal(applied, undefined);
+  await buttons(p.preview).find(b => b.children[0] === '保存并应用').click();
+  assert.equal(applied.replace_snat, 'manual');
+  await buttons(p.preview).find(b => b.children[0].includes('保留手工')).click();
+  assert.equal(calls[2].replace_snat, undefined);
+ });
  await test('read-only mode and legacy preview keep reverse permissions explicit', async () => {
   const cfg = policy(); cfg.legacy_inbound = true;
   cfg.value.access.inbound_rules = [{source:'*',via:'@inside',target:'192.0.2.0/24'}];
   const p = page('access',cfg,false);
   assert.ok(JSON.stringify(p.form).includes('旧版'));
   assert.equal(p.fields['grant.0.via'].disabled, true); assert.equal(p.fields['grant.0.remove'].disabled, true);
+  assert.equal(p.fields['grant.0.snat'].disabled, true);
+  p.fields['grant.0.snat'].checked = true; p.fields['grant.0.snat'].listeners.change();
   p.fields['grant.add'].click(); assert.deepEqual(p.settings.access.inbound_rules, cfg.value.access.inbound_rules);
  });
  await test('editing while a preview is pending discards its response', async () => {

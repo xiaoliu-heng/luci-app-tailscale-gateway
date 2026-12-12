@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { inbound_resources, validate_inbound } from './inbound.uc';
+import { inbound_resources, matching_snats, validate_inbound } from './inbound.uc';
 import { GUARD, KNOWN, subnet_guard } from './subnets.uc';
 import { ROOT, RUN, STATE, read_json, section, sections, array, equal, id, integer, cidr, overlaps, revision, pending_edits, command_json } from './common.uc';
 import { configuration, source_networks } from './state.uc';
@@ -226,6 +226,19 @@ export function make_plan(input) {
 		push(diffs, { resource: 'tailscale.accept-dns', before: true, after: false });
 		push(warnings, 'DNS 同步模式将关闭 Tailscale 对系统 DNS 的接管，保留当前默认解析器。');
 	}
+	let candidates = matching_snats(wanted), replacement = null;
+	if (input.replace_snat != null) {
+		if (type(input.replace_snat) != 'string') die('请选择要替换的手工 SNAT。');
+		replacement = filter(candidates, (s) => s.name == input.replace_snat)[0];
+		if (!replacement) die('手工 SNAT 与当前反向规则不匹配，请刷新后重试。');
+		push(diffs, { resource: 'firewall.' + replacement.name, before: replacement, after: null });
+		push(impacts, '同时移除手工 SNAT「' + (replacement.options.name || replacement.name) +
+			'」。新规则仅在所选出口生效。');
+	}
+	if (length(candidates) > (replacement ? 1 : 0))
+		push(warnings, '存在匹配的手工 SNAT。未选择替换的规则将保留，关闭插件的 SNAT 后仍可能转换地址。');
+	if (cfg.access.subnet_access && length(filter(cfg.access.inbound_rules, (r) => r.snat)))
+		push(warnings, '启用反向 SNAT 后，本地设备看到的是网关出口地址。来源为 * 时仅转换 Tailnet 节点地址。');
 	if (length(filter(diffs, (x) => index(x.resource, 'network.') == 0))) push(impacts, '重新加载相关网络配置');
 	if (length(filter(diffs, (x) => index(x.resource, 'firewall.') == 0))) push(impacts, '重新加载 fw4 防火墙');
 	if (!equal(cfg.uplink, env.value.uplink)) push(impacts, '更新上联监测；出口改变时可能短暂重连');
@@ -246,7 +259,9 @@ export function make_plan(input) {
 		push(warnings, '已识别的远端网段在路由撤回后保持出口保护；手动排除或关闭功能会清除对应保护。');
 	}
 	if (cfg.access.lan_enabled || cfg.access.remote_enabled) push(warnings, 'LAN 访问采用 SNAT；远端 ACL 识别路由器身份。');
-	return { revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts, adopt: !env.managed, created_at: time() };
+	return { revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts,
+		snat_candidates: map(candidates, (s) => ({ id: s.name, label: s.options.name || s.name })), replacement,
+		adopt: !env.managed, created_at: time() };
 };
 
 export function store_config(c, cfg, managed) {
@@ -257,7 +272,7 @@ export function store_config(c, cfg, managed) {
 		c.delete('tailscale_gateway', group); c.set('tailscale_gateway', group, group);
 		for (let k, v in cfg[group]) {
 			if (group == 'access' && k == 'inbound_rules')
-				v = map(v, (r) => join(' ', [r.source, r.via, r.target]));
+				v = map(v, (r) => join(' ', [r.source, r.via, r.target]) + (r.snat ? ' snat' : ''));
 			if (type(v) == 'array' && !length(v)) { c.set('tailscale_gateway', group, k, ''); continue; }
 			c.set('tailscale_gateway', group, k, type(v) == 'bool' ? (v ? '1' : '0') : type(v) == 'int' ? '' + v : v);
 		}
