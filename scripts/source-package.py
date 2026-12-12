@@ -12,6 +12,7 @@ files += [ROOT/p for p in ['README.md', 'LICENSE', 'SECURITY.md', '.gitignore', 
  'scripts/check.py', 'scripts/package.py', 'scripts/source-package.py', 'scripts/deploy.py',
  'tests/run.py', 'tests/test-runner.sh', 'tests/fake-set.uc', 'tests/validation.uc', 'tests/inbound.uc', 'tests/subnets.uc', 'tests/atomic.uc', 'tests/firewall.py',
  'tests/dns.py', 'tests/uplink.py', 'tests/ui.cjs', 'tests/advanced-ui.cjs', 'tests/summary.cjs',
+ 'tests/aliases.uc', 'tests/aliases-ui.cjs',
  'tests/acl.py', 'tests/events.uc', 'tests/worker.py', 'tests/fake-nft.uc',
  'tests/memory.uc', 'tests/memory-ui.cjs', 'tests/memory-worker.py']]
 buf = io.BytesIO()

@@ -4,10 +4,9 @@
 'require ui';
 'require poll';
 'require dom';
-'require tailscale-gateway.v0_4_0_r1.permissions as permissions';
-'require tailscale-gateway.v0_4_0_r1.summary as summary';
-
-const hints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} } });
+'require tailscale-gateway.v0_4_1_r1.permissions as permissions';
+'require tailscale-gateway.v0_4_1_r1.summary as summary';
+'require tailscale-gateway.v0_4_1_r1.aliases as aliases';
 
 const call = (name, params) => rpc.declare({ object: 'luci.tailscale_gateway', method: name, params: params || [], expect: { '': {} }, reject: true });
 const status = call('status'), config = call('config'), plan = call('plan', ['data']), releasePlan = call('release_plan', ['data']);
@@ -68,11 +67,13 @@ function copyable(value) {
 
 return baseclass.extend({
  page: function(kind) {
+  const showNames = kind === 'access' || kind === 'node';
   return {
    handleSaveApply: null, handleSave: null, handleReset: null,
-   load: function() { return Promise.all([status().then(unwrap), config().then(unwrap), kind === 'access' ? hints().catch(() => ({})) : {}]); },
+   load: function() { return Promise.all([status().then(unwrap), config().then(unwrap), showNames ? aliases.load() : null]); },
    render: function(data) {
-    this.kind = kind; this.hostHints = data[2] || {}; this.state = data[0]; this.cfg = data[1]; this.settings = clone(this.cfg.value);
+    this.namesVersion = 0;
+    this.kind = kind; this.setNames(data[2]); this.state = data[0]; this.cfg = data[1]; this.settings = clone(this.cfg.value);
     this.writable = L.hasViewPermission() !== false; this.dirty = false; this.busy = false; this.fields = {};
     this.configBusy = false; this.draftVersion = 0; this.previewSequence = 0;
     this.root = E('div', { 'class': 'tsg-app tsg-' + kind });
@@ -84,6 +85,12 @@ return baseclass.extend({
     if (descriptions[kind]) this.root.appendChild(E('p', { 'class': 'tsg-intro' }, [descriptions[kind]]));
     if (!this.writable) this.root.appendChild(notice(_('当前为只读权限。')));
     this.root.appendChild(this.runtime);
+    if (kind === 'node') {
+     this.aliasPanel = aliases.panel(this);
+     this.peerList = E('div');
+     this.root.appendChild(this.aliasPanel.root);
+     this.root.appendChild(this.peerList);
+    }
     this.form = E('div', { 'class': 'tsg-fields' });
     this.buildForm(); this.root.appendChild(this.form);
     if (kind !== 'diagnostics' && (kind !== 'overview' || !this.cfg.managed)) {
@@ -102,10 +109,30 @@ return baseclass.extend({
     window.addEventListener('beforeunload', event => {
      if (this.dirty) { event.preventDefault(); event.returnValue = ''; }
     });
-    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.4.0-r1' }), this.root]);
+    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.4.1-r1' }), this.root]);
+   },
+   setNames: function(result) {
+    if (!result) return;
+    this.hostHints = result.hints;
+    this.aliasData = result.data;
+    this.noHints = result.noHints;
+    this.namesChecked = Date.now();
+   },
+   refreshNames: async function() {
+    if (!showNames || this.savingAlias) return;
+    const version = ++this.namesVersion, result = await aliases.load();
+    if (this.savingAlias || version !== this.namesVersion) return;
+    this.setNames(result);
+    if (this.updateGrantNames) this.updateGrantNames();
+    if (this.aliasPanel) this.aliasPanel.message.textContent = '';
+    this.renderRuntime();
    },
    refresh: async function() {
-    try { this.state = unwrap(await status()); this.renderRuntime(); }
+    try {
+     this.state = unwrap(await status());
+     this.renderRuntime();
+     if (showNames && Date.now() - this.namesChecked > 60000 && !document.hidden) await this.refreshNames();
+    }
     catch (e) { dom.content(this.runtime, notice(_('无法刷新状态：') + e.message, true)); }
    },
    setConfigBusy: function(active) {
@@ -128,8 +155,10 @@ return baseclass.extend({
      ui.showModal(_('放弃未应用的修改？'), [E('p', {}, [_('重新加载将恢复路由器当前配置。')]), E('div', { 'class': 'tsg-toolbar' }, [button(_('取消'), () => ui.hideModal()), button(_('重新加载'), async () => { ui.hideModal(); await this.reloadConfig(true); }, true)])]);
      return;
     }
-    const version = this.draftVersion, next = unwrap(await config());
+    const version = this.draftVersion, namesVersion = this.namesVersion;
+    const [next, labels] = await Promise.all([config().then(unwrap), showNames && this.runtime ? aliases.load() : null]);
     if (version !== this.draftVersion) return;
+    if (this.namesVersion === namesVersion && !this.savingAlias) this.setNames(labels);
     this.cfg = next; this.settings = clone(this.cfg.value); this.fields = {}; this.dirty = false;
     this.draftVersion++; this.previewSequence++;
     if (this.previewButton) this.previewButton.textContent = this.cfg.managed ? _('查看变更') : _('预览接管当前配置');
@@ -215,7 +244,7 @@ return baseclass.extend({
      ]));
      this.logBox = E('div'); sections.push(section(_('日志'), [this.logBox]));
      sections.push(button(_('导出排障信息'), () => {
-      const data = { exported_at: new Date().toISOString(), version: '0.4.0-r1', status: this.state, configuration: this.cfg.value };
+      const data = { exported_at: new Date().toISOString(), version: '0.4.1-r1', status: this.state, configuration: this.cfg.value };
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const a = E('a', { href: url, download: 'tailscale-gateway-diagnostics.json' }); document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -282,20 +311,28 @@ return baseclass.extend({
       controls.open = !connected;
       sections.push(controls);
       const names = { idle: _('空闲'), direct4: _('IPv4 直连'), direct6: _('IPv6 直连'), relay: _('中继'), unknown: _('未知') };
+      const directory = aliases.inventory(this);
+      this.aliasPanel.update(directory);
       const devices = peers.slice().sort((a, b) => Number(b.online) - Number(a.online)).map(peer => {
-       const ip = (peer.ips || [])[0];
+       const ip = (peer.ips || [])[0], item = directory.byPeer.get(peer);
+       const edit = button(_('别名'), () => aliases.editor(this, item), false, !this.aliasData?.revision);
+       edit.setAttribute('aria-label', _('编辑别名') + ' · ' + (item.alias || item.name || text(ip)));
        return E('div', { 'class': 'tsg-peer' }, [
         E('div', {}, [
-         E('strong', {}, [peer.hostname || text(ip)]),
-         E('span', { 'class': peer.online ? 'tsg-online' : 'tsg-offline' }, [peer.online ? _('在线') : _('离线')])
+         E('strong', { dir: 'auto' }, [item.alias || item.name || _('未命名设备')]),
+         E('span', { 'class': peer.online ? 'tsg-online' : 'tsg-offline' }, [peer.online ? _('在线') : _('离线')]),
+         ...(item.alias && item.name ? [E('div', { 'class': 'tsg-caption' }, [item.name])] : [])
         ]),
         copyable(ip),
         E('div', {}, [names[peer.path] || names.unknown, peer.relay ? ' · ' + peer.relay : '',
          E('div', { 'class': 'tsg-caption' }, [_('接收 ') + bytes(peer.rx) + _(' · 发送 ') + bytes(peer.tx)])]),
-        button(_('Ping'), () => this.startJob('diagnose', { kind: 'ping', target: ip }), false, !this.writable || !ip)
+        E('div', { 'class': 'tsg-peer-actions' }, [
+         ...(this.writable && item.id ? [edit] : []),
+         button(_('Ping'), () => this.startJob('diagnose', { kind: 'ping', target: ip }), false, !this.writable || !ip)
+        ])
        ]);
       });
-      sections.push(section(_('Tailnet 设备') + ' · ' + online + ' / ' + peers.length + _(' 在线'),
+      dom.content(this.peerList, section(_('Tailnet 设备') + ' · ' + online + ' / ' + peers.length + _(' 在线'),
        devices.length ? devices : [E('p', {}, [_('尚未发现其他设备。')])]));
      }
     }

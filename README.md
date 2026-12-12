@@ -7,22 +7,22 @@
 - `tailscale-gateway` 负责配置规划与事务、上联监测、远端子网同步、DNS 同步、状态采集与内存保护。
 - `luci-app-tailscale-gateway` 提供概览、设备、访问权限、高级设置四个 LuCI 菜单。
 
-源码版本为 `0.4.0-r1`。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
+源码版本为 `0.4.1-r1`。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
 
-## 安装
+## 安装与升级
 
-从 [GitHub Releases](https://github.com/xiaoliu-heng/luci-app-tailscale-gateway/releases) 下载同一版本的两个 APK 和 `SHA256SUMS`（也可按下文从源码构建到 `dist/`），核对校验值后将两个 APK 放到目标路由器。在依赖已安装时运行：
+从 [GitHub Releases](https://github.com/xiaoliu-heng/luci-app-tailscale-gateway/releases) 下载同一版本的两个 APK 和 `SHA256SUMS`（也可按下文从源码构建到 `dist/`），核对校验值后将两个 APK 放到目标路由器的 `/tmp/`。安装和升级都需要同时安装两个包。以下命令适用于已安装依赖的路由器。
 
 ```sh
-apk verify --allow-untrusted /tmp/tailscale-gateway-0.4.0-r1.apk /tmp/luci-app-tailscale-gateway-0.4.0-r1.apk
-apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.4.0-r1.apk /tmp/luci-app-tailscale-gateway-0.4.0-r1.apk
+apk verify --allow-untrusted /tmp/tailscale-gateway-0.4.1-r1.apk /tmp/luci-app-tailscale-gateway-0.4.1-r1.apk
+apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.4.1-r1.apk /tmp/luci-app-tailscale-gateway-0.4.1-r1.apk
 ```
 
 这些是本地构建、未签名的包，`--allow-untrusted` 仅作用于本次安装，不修改全局信任配置。其他路由器可先从自己的 OpenWrt 软件源安装依赖，再安装本地包。
 
 安装后进入 **服务 → Tailscale 网关**。新安装默认为观察模式，安装本身不会接管网络策略。首次接管前先核对变更，再点击 **接管并应用**。检测到本项目旧脚本时，第一次只能按现状接管，后续再修改设置。
 
-升级时同时更新两个软件包并刷新 LuCI 页面。升级保留 UCI 和所有权记录，rpcd 使用 reload 保留登录会话。从 `0.3.1` 升级无需重建授权或重新开启 SNAT。旧版的独立页面已整合到四个菜单中，请通过新菜单重新打开并更新书签。更早版本的配置兼容性见[授权配置升级](#授权配置升级)。
+升级后刷新 LuCI 页面。升级保留 UCI 和所有权记录，rpcd 使用 reload 保留登录会话。从 `0.4.0` 或 `0.3.1` 升级无需重建授权或重新开启 SNAT，可直接在 **设备** 页设置[设备别名](#设备别名)。从 `0.3.1` 升级时，请通过新的四个菜单重新打开页面并更新书签。更早版本的配置兼容性见[授权配置升级](#授权配置升级)。
 
 前提：fw4、TUN 网络模式、rpcd-mod-ucode、ucode 的 fs/uci/ubus/digest 模块、ip-full、jsonfilter，以及 flock 和 coreutils-timeout。DNS 同步需要可读取 `tailscale dns status --json`，并选择监听 53 端口的 dnsmasq 实例。使用远端 Exit Node、userspace networking 和其他 DNS 服务的路由器不在首版接管范围。
 
@@ -31,13 +31,25 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.4.0-r1.apk /tmp/
 | 菜单 | 管理内容 |
 | --- | --- |
 | 概览 | 查看节点状态、实际出口、DNS 最近成功时间、当前接口和配置漂移 |
-| 设备 | 登录、连接、断开、启停服务、注销，查看对端地址、连接方式和流量，执行 Ping |
+| 设备 | 管理设备别名，登录、连接、断开、启停服务、注销，查看对端地址、连接方式和流量，执行 Ping |
 | 访问权限 | 分别管理两个访问方向、逐条设置 SNAT、查看远端子网状态，配置子网发布与路由 |
 | 高级设置 | 在 DNS、上联策略、内存保护、诊断与日志四个标签之间切换 |
 
 修改访问权限、DNS 或上联策略后，点击 **查看变更**，核对影响范围和警告。需要逐项检查时展开技术详情，确认后点击 **保存并应用**。如果预览后又修改了设置，请重新查看变更。
 
-访问权限的两个方向共用一份草稿，来回切换会保留修改。高级设置各标签独立保存，切换前会提示处理未应用的修改。设备名称来自 Tailscale 和 LuCI 可读取的主机信息。没有名称时显示地址，规则始终以地址为准。
+访问权限的两个方向共用一份草稿，来回切换会保留修改。高级设置各标签独立保存，切换前会提示处理未应用的修改。
+
+### 设备别名
+
+进入 **服务 → Tailscale 网关 → 设备**，展开 **设备别名**。在设备所在行查看、修改或清除别名。每条别名单独保存，无需应用网关配置。
+
+- 本地设备按 MAC 地址识别。列表中还没有该设备时，点击 **添加别名**，手动录入 MAC 地址和别名。访问权限页需要 LuCI 提供 IP 和 MAC 的对应关系，同一地址出现多个设备时只显示 IP。
+- Tailnet 节点按节点 ID 识别。点击节点旁的 **别名** 即可编辑。已离线的记录也可以在 **已设别名** 中找到。
+- 可按名称、地址或标识搜索，最多保存 256 条记录。每个别名支持 1 到 48 个字符，可用中文。要删除，点击 **清除别名** 再确认。
+
+别名只在本插件的 **设备** 和 **访问权限** 页显示，原地址仍会保留。清除别名后恢复显示 Tailscale 或 LuCI 提供的名称，没有名称时显示地址。
+
+网关将别名保存在 `/etc/tailscale-gateway/device-aliases.json`。修改别名不会更改主机名、Tailscale 节点名、DHCP、DNS、`/etc/ethers`、SNAT 或访问授权。授权规则仍按地址匹配，设备更换 IP 后请核对相关规则。
 
 ### 分别配置两个访问方向
 
@@ -141,6 +153,7 @@ python3 tests/worker.py openwrt     # 实际 BusyBox 调度、事件合并、锁
 python3 tests/dns.py                # 实际 ucode/UCI/dnsmasq 解析器，隔离 DNS 配置
 python3 tests/uplink.py             # 真实控制循环，模拟探测/路由，不触碰网络
 node tests/ui.cjs                   # 延迟 RPC 下的编辑保留、预览失效、应用锁定
+node tests/aliases-ui.cjs           # 设备别名的显示、单条保存与清除
 node tests/advanced-ui.cjs          # 四个菜单、标签切换、草稿保护与加载失败恢复
 node tests/summary.cjs              # 授权变更摘要、SNAT 替换与顺序变化
 node tests/memory-ui.cjs            # 内存设置草稿、只读权限、校验与异步保存

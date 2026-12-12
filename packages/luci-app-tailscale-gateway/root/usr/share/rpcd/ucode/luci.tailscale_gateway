@@ -1,6 +1,7 @@
 import { read_json, save_json, usr1_signal, RUN, STATE } from '/usr/share/tailscale-gateway/common.uc';
 import { connect } from 'ubus';
 import { configuration } from '/usr/share/tailscale-gateway/state.uc';
+import { aliases, alias_set } from '/usr/share/tailscale-gateway/aliases.uc';
 import { memory_status } from '/usr/share/tailscale-gateway/memory.uc';
 import { make_plan, release_plan } from '/usr/share/tailscale-gateway/planner.uc';
 import { enqueue, logs } from '/usr/share/tailscale-gateway/operations.uc';
@@ -40,6 +41,8 @@ function schedule(action) {
 return {
 	'luci.tailscale_gateway': {
 		status: { call: protect(status) },
+		aliases: { call: protect(aliases) },
+		alias_set: { args: { data: {}, ubus_rpc_session: '' }, call: protect((req) => alias_set(req.args.data, req.args.ubus_rpc_session)) },
 		memory_status: { call: protect(memory_status) },
 		memory_apply: { args: { data: {}, ubus_rpc_session: '' }, call: schedule('memory_apply') },
 		config: { call: protect(configuration) },
