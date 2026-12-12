@@ -18,13 +18,19 @@ class Element {
 const E = (tag, attrs, children) => new Element(tag, attrs, children);
 const ok = data => ({ ok: true, data });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
-const moduleValue = vm.runInNewContext('(function(){' + fs.readFileSync(path.join(root, version, 'ui.js'), 'utf8') + '\n})()', {
+const context = {
  baseclass: { extend: v => v }, rpc: { declare: ({ method }) => (...args) => handlers[method](...args) },
  ui: { createHandlerFn: (_, fn) => fn, showModal() {}, hideModal() {} },
  dom: { content: (node, content) => { node.children = Array.isArray(content) ? content : [content]; } },
  E, Node: Element, _: s => s, L: {}, sessionStorage: { setItem() {}, removeItem() {} },
  setTimeout, Date, console
-});
+};
+function loadModule(name) {
+ return vm.runInNewContext('(function(){' + fs.readFileSync(path.join(root, version, name + '.js'), 'utf8') + '\n})()', context);
+}
+context.permissions = loadModule('permissions');
+context.summary = loadModule('summary');
+const moduleValue = loadModule('ui');
 const fresh = () => ({ managed: true, legacy: false, revision: 'r1', interfaces: [], value: { node: { hostname: 'router', autostart: true }, access: { interface: 'tailscale' } } });
 function page(kind = 'node', cfg = fresh(), writable = true) {
  const p = moduleValue.page(kind);
@@ -46,13 +52,100 @@ function policy() {
 }
 function edit(p, value) { const field = p.fields['node.hostname']; field.value = value; field.listeners.input(); }
 function buttons(node) { return (node.tag === 'button' ? [node] : []).concat((node.children || []).filter(x => x instanceof Element).flatMap(buttons)); }
-const plan = ok({ diffs: [], impacts: [], warnings: [], adopt: false });
+function nodes(node, test) {
+ return (test(node) ? [node] : []).concat((node.children || []).filter(x => x instanceof Element).flatMap(x => nodes(x, test)));
+}
+function grouped() {
+ const cfg = policy();
+ const ranges = Array.from({length:5}, (_, i) => ({
+  source:'*', via:'@inside', target:'192.0.2.' + (32 * i) + '/27', snat:false
+ }));
+ cfg.value.access.inbound_rules = [...ranges, {...cfg.value.access.inbound_rules[0], snat:true}];
+ return cfg;
+}
+const plan = ok({ diffs: [{resource:'network.example',before:null,after:{}}], impacts: [], warnings: [], adopt: false });
 let count = 0;
 async function test(name, fn) { await fn(); console.log('PASS ' + name); count++; }
 (async () => {
+ await test('six grants group visually, preserve RPC order, and keep SNAT changes across directions', async () => {
+  const cfg = grouped(), p = page('access', cfg);
+  const order = nodes(p.form, x => x.class === 'tsg-grant').map(x => x.attrs['data-index']);
+  assert.deepEqual(order,[5,0,1,2,3,4]);
+  const group = nodes(p.form, x => x.class?.includes('tsg-group') && x.tag === 'details')[0];
+  assert.equal(group.open,false);
+  const badge = nodes(group,x => x.class === 'tsg-badge')[0];
+  assert.match(badge.textContent,/5 条网段规则/);
+  const box = p.fields['grant.3.snat']; box.checked = true; box.listeners.change();
+  assert.match(badge.textContent,/SNAT 1/);
+  const [nav, inbound, outbound] = p.form.children;
+  nav.children[1].click(); assert.equal(inbound.hidden,true); assert.equal(outbound.hidden,false);
+  assert.equal(nav.children[1].attrs['aria-pressed'],'true');
+  nav.children[0].click(); assert.equal(inbound.hidden,false);
+  const expected = structuredClone(cfg.value); expected.access.inbound_rules[3].snat = true;
+  let payload;
+  handlers.plan = async data => { payload = JSON.parse(JSON.stringify(data.value)); return plan; };
+  await p.previewChanges();
+  assert.deepEqual(payload,expected); assert.equal(cfg.value.access.inbound_rules[3].snat,false);
+  assert.equal(nodes(p.preview,x => x.tag === 'details').length,1);
+  assert.ok(JSON.stringify(p.preview).includes('SNAT 关闭 → 开启'));
+  box.checked = false; box.listeners.change(); assert.equal(p.dirty,false);
+  assert.equal(p.preview.children.length,0);
+ });
+ await test('optional host labels never replace addresses and missing RPC access is harmless', async () => {
+  const cfg = policy(), p = page('access',cfg);
+  p.state.peers = [{hostname:'Notebook',ips:['100.96.0.7']}];
+  p.hostHints = {a:{name:'Storage',ipaddrs:['192.0.2.10']}};
+  p.buildForm();
+  const endpoints = nodes(p.form,x => x.class === 'tsg-end');
+  assert.deepEqual(nodes(p.form,x => x.tag === 'strong').map(x => x.children[0]).filter(x => ['Notebook','Storage'].includes(x)),['Notebook','Storage']);
+  assert.ok(JSON.stringify(endpoints).includes('192.0.2.10'));
+  assert.equal(p.fields['grant.0.target'].value,'192.0.2.10/32');
+  handlers.config = async () => ok(cfg); handlers.status = async () => ok(p.state);
+  handlers.getHostHints = async () => { throw new Error('denied'); };
+  assert.equal(Object.keys((await p.load())[2]).length,0);
+ });
+ await test('invalid empty selections and unfinished grants give feedback before RPC', async () => {
+  const p = page('access',policy()); let calls = 0;
+  handlers.plan = async () => { calls++; return plan; };
+  const box = p.fields['access.sources.office']; box.checked = false; box.listeners.change();
+  assert.equal(p.previewButton.disabled,true); assert.match(p.saved.textContent,/来源接口/);
+  await p.previewChanges(); assert.equal(calls,0);
+  box.checked = true; box.listeners.change(); assert.equal(p.previewButton.disabled,false);
+  p.fields['grant.add'].click(); await p.previewChanges();
+  assert.equal(calls,0); assert.match(p.saved.textContent,/补全/);
+  p.fields['grant.1.remove'].click(); assert.equal(p.previewButton.disabled,false);
+  p.fields['grant.0.remove'].click(); assert.equal(p.previewButton.disabled,true);
+  p.fields['access.subnet_access'].checked = false; p.fields['access.subnet_access'].listeners.change();
+  assert.equal(p.previewButton.disabled,false);
+ });
+ await test('a server error points to the original index inside a collapsed group', async () => {
+  const p = page('access',grouped());
+  p.selectDirection('outbound');
+  handlers.plan = async () => ({ok:false,error:'反向规则 4：目标不在发布范围内'});
+  await p.previewChanges();
+  assert.equal(p.direction,'inbound'); assert.equal(p.fields['grant.3.source'].focused,true);
+  assert.equal(nodes(p.form,x => x.class?.includes('tsg-group') && x.tag === 'details')[0].open,true);
+  assert.ok(JSON.stringify(p.preview).includes('目标不在发布范围内'));
+ });
+ await test('read-only and background work prevent a preview, and an empty plan cannot be applied', async () => {
+  const p = page('access',policy()), ro = page('access',policy(),false);
+  let calls = 0; handlers.plan = async () => { calls++; return ok({...plan.data,diffs:[]}); };
+  await ro.previewChanges(); p.busy = true; p.updateActions();
+  assert.equal(p.previewButton.disabled,true); await p.previewChanges(); assert.equal(calls,0);
+  p.busy = false; p.updateActions(); await p.previewChanges();
+  assert.equal(calls,1); assert.equal(buttons(p.preview).find(b => b.children[0] === '保存并应用').attrs.disabled,'');
+ });
+ await test('unavailable LANs stay selected until explicitly removed, including on a read-only page', async () => {
+  const cfg = policy(); cfg.value.access.sources = ['missing','office'];
+  const p = page('access',cfg,false), old = p.fields['access.sources.missing'];
+  assert.equal(old.disabled,true); assert.equal(old.attrs.checked,'');
+  old.checked = false; old.listeners.change(); assert.deepEqual(p.settings.access.sources,['missing','office']);
+  const editable = page('access',cfg), box = editable.fields['access.sources.missing'];
+  box.checked = false; box.listeners.change(); assert.deepEqual(Array.from(editable.settings.access.sources),['office']);
+ });
  await test('selecting new LANs and advertising a subnet preserves independent inbound rules in the RPC payload', async () => {
-  const p = page('access', policy()), sources = p.fields['access.sources'], routes = p.fields['node.advertise_routes'];
-  sources.selectedOptions = [{value:'office'}, {value:'lab'}]; sources.listeners.change();
+  const p = page('access', policy()), sources = p.fields['access.sources.lab'], routes = p.fields['node.advertise_routes'];
+  sources.checked = true; sources.listeners.change();
   routes.value = '192.0.2.0/24\n198.51.100.0/24'; routes.listeners.input();
   let payload; handlers.plan = async input => { payload = JSON.parse(JSON.stringify(input)); return plan; };
   await p.previewChanges();

@@ -1,0 +1,104 @@
+'use strict';
+'require baseclass';
+
+const labels = {
+ node: {
+  hostname: _('节点名称'), autostart: _('开机启动 Tailscale'), accept_routes: _('接收远端路由'),
+  advertise_exit: _('提供 Exit Node'), advertise_routes: _('发布的子网')
+ },
+ access: {
+  lan_enabled: _('本地网络访问 Tailnet 节点'), remote_enabled: _('本地网络访问远端子网'),
+  router_access: _('Tailnet 访问路由器服务'), sources: _('本地来源网络'), targets: _('Tailnet 目标网段'),
+  remote_exclude: _('排除的远端子网'), internet_zones: _('互联网出口区域'), local_routes: _('本地优先网段'),
+  interface: _('Tailscale 接口'), device: _('网络设备'), zone: _('防火墙区域')
+ },
+ uplink: {
+  enabled: _('优先上联'), preferred: _('IPv4 优先接口'), preferred6: _('IPv6 优先接口'), table: _('专用路由表'),
+  probes: _('IPv4 探测地址'), probes6: _('IPv6 探测地址'), interval: _('探测间隔（秒）'),
+  fail_count: _('连续失败次数'), recover_count: _('连续恢复次数'), restart_on_change: _('出口变化时重连')
+ },
+ dns: { mode: _('DNS 同步'), instance: _('dnsmasq 实例'), interval: _('兜底检查间隔（秒）'), retry: _('失败重试间隔（秒）') }
+};
+const modes = { sync: _('自动同步'), paused: _('暂停并保留规则'), off: _('关闭并清理托管规则') };
+const address = ip => String(ip).replace(String(ip).includes(':') ? /\/128$/ : /\/32$/, '');
+const scope = via => via.startsWith('@') ? _('整个区域 ') + via.slice(1) : via;
+const flag = enabled => enabled ? _('开启') : _('关闭');
+
+function setting(label, key, before, after) {
+ if (Array.isArray(before) && Array.isArray(after)) {
+  const add = after.filter(v => !before.includes(v)), remove = before.filter(v => !after.includes(v));
+  return label + ' · ' + ([add.length && _('新增 ') + add.join('、'), remove.length && _('移除 ') + remove.join('、')]
+   .filter(Boolean).join('，') || _('调整顺序'));
+ }
+ function show(value) {
+  if (typeof value === 'boolean') return flag(value);
+  if (key === 'mode' && modes[value]) return modes[value];
+  return value == null || value === '' ? _('未指定') : String(value);
+ }
+ return label + ' · ' + show(before) + ' → ' + show(after);
+}
+
+function inbound(before, after) {
+ const lines = [], old = before.inbound_rules || [], next = after.inbound_rules || [];
+ if (before.subnet_access !== after.subnet_access) {
+  lines.push(after.subnet_access ? _('启用反向访问，共 ') + next.length + _(' 条授权') :
+   _('关闭反向访问，撤销托管的放行和配套 SNAT，保留规则设置'));
+ }
+ const identity = r => [address(r.source), address(r.target), r.via].join(' ');
+ if (old.length === next.length && old.every((r, i) => identity(r) === identity(next[i]) && !!r.snat === !!next[i].snat)) return lines;
+
+ // Compare grants by scope, not by their generated firewall slot. Preserve
+ // duplicates and pair opposite changes to identify individual SNAT toggles.
+ const groups = new Map();
+ function group(rule) {
+  const key = identity(rule);
+  if (!groups.has(key)) groups.set(key, { rule, removed: [], added: [] });
+  return groups.get(key);
+ }
+ for (const r of old) group(r).removed.push(!!r.snat);
+ for (const r of next) {
+  const bucket = group(r), match = bucket.removed.indexOf(!!r.snat);
+  if (match < 0) bucket.added.push(!!r.snat);
+  else bucket.removed.splice(match, 1);
+ }
+ const prefix = after.subnet_access === false ? _('未启用 · ') : '';
+ const size = lines.length;
+ for (const { rule, removed, added } of groups.values()) {
+  const source = rule.source === '*' ? _('全部来源（*）') : address(rule.source);
+  const label = prefix + source + ' → ' + address(rule.target) + ' · ' + scope(rule.via) + ' · ';
+  while (removed.length && added.length) {
+   const enabled = added.pop();
+   const impact = enabled ? _('，目标将看到网关地址') : _('，请确认回程路由');
+   lines.push(label + 'SNAT ' + flag(removed.pop()) + ' → ' + flag(enabled) + (prefix ? '' : impact));
+  }
+  for (const snat of removed) lines.push(label + (snat ? _('移除授权及配套 SNAT') : _('移除授权')));
+  for (const snat of added) lines.push(label + _('新增授权，SNAT ') + flag(snat));
+ }
+ if (lines.length === size) lines.push(_('调整反向规则顺序，授权范围和 SNAT 设置保留'));
+ return lines;
+}
+
+return baseclass.extend({
+ describe: function(plan, previousValue, draftValue) {
+  const diffs = plan.diffs || [], lines = [];
+  if (!diffs.length && !plan.replacement) return lines;
+  for (const [group, fields] of Object.entries(labels)) {
+   const key = group === 'node' ? 'tailscale.preferences' : 'tailscale_gateway.' + group;
+   const diff = diffs.find(d => d.resource === key) || {};
+   const before = diff.before || (previousValue || {})[group];
+   const after = diff.after || (plan.config || {})[group] || (draftValue || {})[group];
+   if (!before || !after) continue;
+   if (group === 'access') lines.push(...inbound(before, after));
+   for (const [name, label] of Object.entries(fields))
+    if (JSON.stringify(before[name]) !== JSON.stringify(after[name]))
+     lines.push(setting(label, name, before[name], after[name]));
+  }
+  if (plan.replacement) {
+   const { name, options: o } = plan.replacement;
+   lines.push(_('替换手工 SNAT「') + (o.name || name) + '」 · ' + address(o.src_ip) + ' → ' +
+    address(o.dest_ip) + ' · ' + _('原出口 ') + (o.device || scope('@' + o.src)));
+  }
+  if (!lines.length) lines.push(_('更新 ') + diffs.length + _(' 项系统配置，请核对技术详情'));
+  return lines;
+ }
+});

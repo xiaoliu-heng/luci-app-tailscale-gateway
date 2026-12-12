@@ -1,8 +1,7 @@
 'use strict';
-'require view';
+'require baseclass';
 'require rpc';
 'require ui';
-'require poll';
 'require dom';
 
 const declare = (method, params) => rpc.declare({ object: 'luci.tailscale_gateway', method, params: params || [], expect: { '': {} }, reject: true });
@@ -29,30 +28,24 @@ function button(label, action, primary) {
  return E('button', { type: 'button', 'class': 'cbi-button ' + (primary ? 'cbi-button-action important' : ''), click: ui.createHandlerFn(null, action) }, [label]);
 }
 
-return view.extend({
- handleSaveApply: null, handleSave: null, handleReset: null,
+const panel = {
  load: () => getStatus().then(unwrap),
  render: function(data) {
   this.data = data; this.settings = clone(data.value); this.revision = data.revision;
   this.dirty = false; this.busy = false; this.editVersion = 0; this.refreshId = 0;
   this.writable = L.hasViewPermission() !== false; this.inputs = {};
   this.runtime = E('div', { 'aria-live': 'polite' }); this.form = E('div', { 'class': 'tsg-fields' });
-  this.feedback = E('p', { role: 'status', 'class': 'tsg-help' }, [_('配置已加载')]);
+  this.feedback = E('span', { role: 'status', 'class': 'tsg-help' }, [_('配置已加载')]);
   this.saveButton = button(_('保存并应用'), () => this.save(), true);
-  this.reloadButton = button(_('重新加载配置'), () => this.reload());
+  this.reloadButton = button(_('重新加载'), () => this.reload());
   this.buildForm(); this.renderRuntime(); this.lock(false);
-  poll.add(() => this.refresh(), 15);
   const pending = sessionStorage.getItem('tsg-memory-job');
   if (pending && this.writable) this.watchJob(pending);
-  return E('div', {}, [
-   E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.3.1-r1' }),
-   E('div', { 'class': 'tsg-app' }, [
-    E('h2', {}, [_('Tailscale 网关 · 内存保护')]),
-    E('p', { 'class': 'tsg-intro' }, [_('查看进程占用并回收闲置内存。保存设置只更新内存保护服务。')]),
-    this.writable ? null : E('p', { 'class': 'alert-message notice' }, [_('当前为只读权限。')]),
-    this.runtime, E('section', { 'class': 'cbi-section tsg-section' }, [E('h3', {}, [_('保护设置')]), this.form]),
-    E('div', { 'class': 'tsg-toolbar' }, [this.saveButton, this.reloadButton]), this.feedback
-   ])
+  return E('div', { 'class': 'tsg-memory' }, [
+   E('p', { 'class': 'tsg-intro' }, [_('查看进程占用并回收闲置内存。保存设置只更新内存保护服务。')]),
+   ...(this.writable ? [] : [E('p', { 'class': 'alert-message notice' }, [_('当前为只读权限。')])]),
+   this.runtime, E('section', { 'class': 'cbi-section tsg-section' }, [E('h3', {}, [_('保护设置')]), this.form]),
+   E('div', { 'class': 'tsg-toolbar tsg-savebar' }, [this.feedback, this.reloadButton, this.saveButton])
   ]);
  },
  buildForm: function() {
@@ -69,6 +62,13 @@ return view.extend({
    };
    input.addEventListener('input', changed); input.addEventListener('change', changed);
    input.setAttribute('aria-describedby', id + '-hint'); this.inputs[key] = input;
+   if (boolean) {
+    input.setAttribute('class', 'tsg-toggle');
+    return E('div', { 'class': 'tsg-switch-row' }, [E('div', {}, [
+     E('label', { for: id }, [label]),
+     E('div', { 'class': 'tsg-caption', id: id + '-hint' }, [hint])
+    ]), input]);
+   }
    return E('div', { 'class': 'cbi-value' }, [E('label', { 'class': 'cbi-value-title', for: id }, [label]),
     E('div', { 'class': 'cbi-value-field' }, [input, E('div', { 'class': 'cbi-value-description', id: id + '-hint' }, [hint])])]);
   }));
@@ -166,4 +166,6 @@ return view.extend({
   } catch (error) { this.feedback.textContent = error.message; }
   finally { this.lock(false); }
  }
-});
+};
+
+return baseclass.extend({ page: () => ({ ...panel }) });
