@@ -10,7 +10,7 @@ export function native_preferences(p) {
 		accept_dns: p.CorpDNS == true, netfilter: p.NetfilterMode,
 		exit_node: p.ExitNodeID || '', want_running: p.WantRunning == true
 	};
-}
+};
 
 export function configuration() {
 	let c = config_cursor(), managed = c.get('tailscale_gateway', 'main', 'managed') == '1';
@@ -56,7 +56,7 @@ export function configuration() {
 		interfaces: map(sections('network', 'interface'), (s) => ({ name: s.name, ...s.options })),
 		zones: map(sections('firewall', 'zone'), (s) => ({ name: s.options.name, networks: array(s.options.network) })),
 			dnsmasq: map(instances, (s) => ({ name: s.name, domain: s.options.domain || '', port: s.options.port || '53', servers: array(s.options.server) })) };
-}
+};
 
 export function source_networks(iface, snapshot) {
 	let info = filter(snapshot?.interfaces || [], (s) => s.interface == iface)[0], out = [];
@@ -73,7 +73,7 @@ export function source_networks(iface, snapshot) {
 		}
 	}
 	return out;
-}
+};
 
 export function collect() {
 	let status = command_json(['/usr/sbin/tailscale', 'status', '--json'], null);
@@ -149,4 +149,4 @@ export function collect() {
 	snap.tun_devices = map(filter(devices, (d) => length(filter(d.addr_info || [], (a) => index(status?.TailscaleIPs || [], a.local) >= 0)) > 0), (d) => d.ifname);
 	save_json(RUN + '/snapshot.json', snap);
 	return snap;
-}
+};

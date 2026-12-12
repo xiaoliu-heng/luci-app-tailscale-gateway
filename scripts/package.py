@@ -10,7 +10,7 @@ import gzip, hashlib, io, json, os, tarfile, time
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT/'dist'; DIST.mkdir(exist_ok=True)
-VERSION = '0.2.3-r1'
+VERSION = '0.2.3-r2'
 EPOCH = int(os.environ.get('SOURCE_DATE_EPOCH', '1791417600'))
 
 def archive(files, *, end=True, checksums=False):
@@ -88,7 +88,7 @@ rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 '''
 paths=[build('tailscale-gateway','Tailscale gateway policies and DNS synchronization',
  [('packages/tailscale-gateway/files','')],
- ['tailscale','ip-full','firewall4','busybox','ucode','ucode-mod-fs','ucode-mod-uci','ucode-mod-ubus','ucode-mod-digest','jsonfilter'],
+ ['tailscale','ip-full','firewall4','busybox','coreutils-timeout','ucode','ucode-mod-fs','ucode-mod-uci','ucode-mod-ubus','ucode-mod-digest','jsonfilter'],
  {'post-install':core_post,'post-upgrade':core_post,'pre-deinstall':core_pre_remove},['/etc/config/tailscale_gateway','/etc/config/tailscale_memory']),
  build('luci-app-tailscale-gateway','LuCI management for Tailscale gateway',
  [('packages/luci-app-tailscale-gateway/root',''),('packages/luci-app-tailscale-gateway/htdocs','www/')],

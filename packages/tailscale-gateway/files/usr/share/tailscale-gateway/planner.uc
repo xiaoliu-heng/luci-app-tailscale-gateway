@@ -69,7 +69,7 @@ export function validate(raw, env) {
 		if (d.mode == 'sync' && inst.options.port && inst.options.port != '53') die('DNS synchronization currently requires a port 53 dnsmasq instance');
 	}
 	return out;
-}
+};
 
 function zone_for(iface) {
 	let found = filter(sections('firewall', 'zone'), (s) => index(array(s.options.network), iface) >= 0);
@@ -150,7 +150,7 @@ export function resources(cfg, adopt, manifest, snapshot) {
 		add('firewall', 'rule', 'tsg_subnet_' + i + '_' + j, { name: 'Allow-Tailscale-to-Subnet', src: a.zone, dest: zone, dest_ip: route, family, proto: 'all', target: 'ACCEPT' });
 	}
 	return out;
-}
+};
 
 export function make_plan(input) {
 	let env = configuration(), snap = read_json(RUN + '/snapshot.json', {}), manifest = read_json(STATE + '/owned.json', { resources: [] });
@@ -236,7 +236,7 @@ export function make_plan(input) {
 	}
 	if (cfg.access.lan_enabled || cfg.access.remote_enabled) push(warnings, 'LAN 访问采用 SNAT；远端 ACL 识别路由器身份。');
 	return { revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts, adopt: !env.managed, created_at: time() };
-}
+};
 
 export function store_config(c, cfg, managed) {
 	c.set('tailscale_gateway', 'main', 'gateway');
@@ -249,7 +249,7 @@ export function store_config(c, cfg, managed) {
 			c.set('tailscale_gateway', group, k, type(v) == 'bool' ? (v ? '1' : '0') : type(v) == 'int' ? '' + v : v);
 		}
 	}
-}
+};
 
 export function release_plan(input) {
 	let env = configuration(), manifest = read_json(STATE + '/owned.json', null);
@@ -271,4 +271,4 @@ export function release_plan(input) {
 	return { revision: env.revision, config: cfg, resources: desired, previous: manifest, diffs,
 		warnings: ['恢复接管前的原生偏好与托管资源；保留无关配置。'], impacts: ['停止网关扩展服务', '恢复原有服务的启用状态'],
 		adopt: false, release: true, native_target: manifest.native_original, created_at: time() };
-}
+};

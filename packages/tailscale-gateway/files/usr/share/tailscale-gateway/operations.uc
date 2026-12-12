@@ -71,7 +71,7 @@ export function execute(action, data, jobid) {
 		return { scope: 'router', exit_code: r.code, output: substr(output, 0, 16000) };
 	}
 	die('Unknown operation');
-}
+};
 
 export function job(id) {
 	if (!match(id || '', /^[a-f0-9]{24}$/)) die('Invalid job ID');
@@ -82,7 +82,7 @@ export function job(id) {
 	catch (e) { j.state = 'failed'; j.error = e.message || '' + e; }
 	j.finished_at = time(); delete j.data; save_json(path, j);
 	return j;
-}
+};
 
 export function enqueue(action, data, session) {
 	ensure();
@@ -99,9 +99,9 @@ export function enqueue(action, data, session) {
 	let code = system(['/usr/libexec/tailscale-gateway', 'start-job', key]);
 	if (code) die('无法启动后台操作');
 	return { id: key };
-}
+};
 
 export function logs() {
 	let r = run(['/sbin/logread', '-e', 'tailscale-gateway'], 5);
 	return { output: substr(r.output, max(0, length(r.output) - 16000)) };
-}
+};

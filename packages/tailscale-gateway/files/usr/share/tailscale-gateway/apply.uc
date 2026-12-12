@@ -109,13 +109,13 @@ export function rollback(tx, recovering) {
 	save_json(STATE + '/transactions/' + tx.id + '.json', tx);
 	if (!length(problems)) fs.unlink(STATE + '/pending.json');
 	return { restored, problems };
-}
+};
 
 export function recover() {
 	let tx = read_json(STATE + '/pending.json', null);
 	if (!tx) return { recovered: false };
 	return { recovered: true, ...rollback(tx, true) };
-}
+};
 
 export function apply_config(input, jobid, release) {
 	collect();
@@ -240,4 +240,4 @@ export function apply_config(input, jobid, release) {
 		run(['/bin/rm', '-rf', work]);
 		die(error + (length(result.problems || []) ? '; rollback needs attention: ' + join('; ', result.problems) : touched ? '; changes rolled back' : '; configuration unchanged'));
 	}
-}
+};
