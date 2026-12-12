@@ -12,6 +12,7 @@ class Element {
  setAttribute(k, v) { this.attrs[k] = v; }
  addEventListener(k, fn) { this.listeners[k] = fn; }
  appendChild(child) { this.children.push(child); }
+ focus() { this.focused = true; }
  scrollIntoView() {}
 }
 const E = (tag, attrs, children) => new Element(tag, attrs, children);
@@ -25,13 +26,23 @@ const moduleValue = vm.runInNewContext('(function(){' + fs.readFileSync(path.joi
  setTimeout, Date, console
 });
 const fresh = () => ({ managed: true, legacy: false, revision: 'r1', interfaces: [], value: { node: { hostname: 'router', autostart: true }, access: { interface: 'tailscale' } } });
-function page() {
- const p = moduleValue.page('node'), cfg = fresh();
- Object.assign(p, { cfg, settings: structuredClone(cfg.value), writable: true, dirty: false, busy: false, configBusy: false,
+function page(kind = 'node', cfg = fresh(), writable = true) {
+ const p = moduleValue.page(kind);
+ Object.assign(p, { cfg, settings: structuredClone(cfg.value), state: { peers: [] }, writable, dirty: false, busy: false, configBusy: false,
   draftVersion: 0, previewSequence: 0, fields: {}, saved: E('span'), preview: E('div'), jobOutput: E('div'), form: E('div'),
   previewButton: E('button'), reloadButton: E('button'), refresh: async () => {} });
  p.buildForm();
  return p;
+}
+function policy() {
+ const cfg = fresh();
+ cfg.interfaces = [{name: 'office'}, {name: 'lab'}, {name: 'tailscale'}];
+ cfg.zones = [{name:'inside'}, {name:'wan'}, {name:'tailscale'}];
+ Object.assign(cfg.value.node, {advertise_routes: ['192.0.2.0/24'], advertise_exit: false, accept_routes: true});
+ Object.assign(cfg.value.access, {zone: 'tailscale', sources: ['office'], targets: ['100.64.0.0/10'],
+  lan_enabled: true, subnet_access: true, remote_enabled: true, remote_exclude: [], internet_zones: ['wan'], local_routes: [],
+  inbound_rules: [{source:'100.96.0.7/32', via:'lab', target:'192.0.2.10/32'}]});
+ return cfg;
 }
 function edit(p, value) { const field = p.fields['node.hostname']; field.value = value; field.listeners.input(); }
 function buttons(node) { return (node.tag === 'button' ? [node] : []).concat((node.children || []).filter(x => x instanceof Element).flatMap(buttons)); }
@@ -39,6 +50,48 @@ const plan = ok({ diffs: [], impacts: [], warnings: [], adopt: false });
 let count = 0;
 async function test(name, fn) { await fn(); console.log('PASS ' + name); count++; }
 (async () => {
+ await test('selecting new LANs and advertising a subnet preserves independent inbound rules in the RPC payload', async () => {
+  const p = page('access', policy()), sources = p.fields['access.sources'], routes = p.fields['node.advertise_routes'];
+  sources.selectedOptions = [{value:'office'}, {value:'lab'}]; sources.listeners.change();
+  routes.value = '192.0.2.0/24\n198.51.100.0/24'; routes.listeners.input();
+  let payload; handlers.plan = async input => { payload = JSON.parse(JSON.stringify(input)); return plan; };
+  await p.previewChanges();
+  assert.deepEqual(payload.value.access.sources, ['office','lab']);
+  assert.deepEqual(payload.value.access.inbound_rules, policy().value.access.inbound_rules);
+  assert.equal(payload.value.node.advertise_routes.length, 2);
+  p.fields['access.subnet_access'].checked = false; p.fields['access.subnet_access'].listeners.change();
+  assert.equal(p.settings.access.lan_enabled, true); assert.equal(p.settings.access.remote_enabled, true);
+  assert.equal(p.settings.access.inbound_rules.length, 1);
+ });
+ await test('inbound add, edit and remove invalidate previews without mutating outbound or router settings', async () => {
+  const p = page('access', policy());
+  handlers.plan = async () => plan;
+  await p.previewChanges(); const apply = buttons(p.preview).find(b => b.children[0] === '保存并应用');
+  let calls = 0; p.startJob = () => { calls++; };
+  p.fields['grant.add'].click(); await apply.click(); assert.equal(calls, 0);
+  assert.equal(p.fields['grant.1.source'].focused, true);
+  assert.equal(p.settings.access.inbound_rules[1].source, '');
+  for (const [key, value] of Object.entries({source:'100.96.0.8',via:'office',target:'192.0.2.11'})) {
+   const field = p.fields['grant.1.' + key]; field.value = value; field.listeners.input();
+  }
+  p.fields['grant.0.remove'].click();
+  assert.equal(p.settings.access.inbound_rules.length, 1);
+  assert.equal(p.settings.access.inbound_rules[0].source, '100.96.0.8');
+  assert.equal(p.fields['grant.1.source'], undefined);
+  assert.deepEqual(p.settings.access.sources, ['office']); assert.equal(p.settings.access.lan_enabled, true);
+  assert.equal(p.settings.node.advertise_exit, false);
+  p.setConfigBusy(true); assert.equal(p.fields['grant.0.source'].disabled, true); assert.equal(p.fields['grant.add'].disabled, true);
+  p.fields['grant.0.remove'].click(); assert.equal(p.settings.access.inbound_rules.length, 1);
+  p.setConfigBusy(false); assert.equal(p.fields['grant.0.source'].disabled, false);
+ });
+ await test('read-only mode and legacy preview keep reverse permissions explicit', async () => {
+  const cfg = policy(); cfg.legacy_inbound = true;
+  cfg.value.access.inbound_rules = [{source:'*',via:'@inside',target:'192.0.2.0/24'}];
+  const p = page('access',cfg,false);
+  assert.ok(JSON.stringify(p.form).includes('旧版'));
+  assert.equal(p.fields['grant.0.via'].disabled, true); assert.equal(p.fields['grant.0.remove'].disabled, true);
+  p.fields['grant.add'].click(); assert.deepEqual(p.settings.access.inbound_rules, cfg.value.access.inbound_rules);
+ });
  await test('editing while a preview is pending discards its response', async () => {
   const p = page(), d = deferred(); handlers.plan = () => d.promise;
   const pending = p.previewChanges(); edit(p, 'new-name'); d.resolve(plan); await pending;

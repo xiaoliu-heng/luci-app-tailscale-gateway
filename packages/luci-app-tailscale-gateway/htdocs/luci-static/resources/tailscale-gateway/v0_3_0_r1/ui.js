@@ -21,7 +21,7 @@ const descriptions = {
  overview: _('查看节点、出口和 DNS 的实际运行状态。'),
  node: _('管理路由器节点，查看各个 Peer 的连接路径。'),
  uplink: _('Tailscale 传输和 Exit Node 流量共用优先上联；普通流量继续使用系统路由。'),
- access: _('分别控制访问方向。发布路由后，仍需控制台批准并符合 Tailnet ACL。'),
+ access: _('分别设置本地设备可以访问哪里，以及哪些 Tailnet 设备可以主动连入本地网络。'),
  dns: _('将 MagicDNS 和 Split DNS 同步为条件转发，保留现有默认 DNS 上游。'),
  diagnostics: _('这些检查从路由器发起；客户端到目标的完整路径需要另行实测。')
 };
@@ -36,7 +36,7 @@ function table(headers, rows) {
  ])]);
 }
 function facts(rows) { return table([_('项目'), _('当前状态')], rows); }
-function section(title, children) { return E('section', { 'class': 'cbi-section tsg-section' }, [E('h3', {}, [title])].concat(children)); }
+function section(title, children) { return E('section', { 'class': 'cbi-section tsg-section' }, [E('h3', {}, [title])].concat(children.filter(x => x != null))); }
 function link(page, label) { return E('a', { href: L.url('admin/services/tailscale-gateway/' + page) }, [label]); }
 async function copy(value) {
  let copied = false;
@@ -88,7 +88,7 @@ return baseclass.extend({
     poll.add(() => this.refresh(), 15);
     const pending = sessionStorage.getItem('tsg-job');
     if (pending && this.writable) this.watchJob(pending);
-    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.2.0-r2' }), this.root]);
+    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.3.0-r1' }), this.root]);
    },
    refresh: async function() {
     try { this.state = unwrap(await status()); this.renderRuntime(); }
@@ -113,6 +113,10 @@ return baseclass.extend({
     if (this.previewButton) this.previewButton.textContent = this.cfg.managed ? _('预览并应用') : _('预览接管当前配置');
     dom.content(this.form, []); this.buildForm(); dom.content(this.preview, []); this.saved.textContent = _('配置已加载');
    },
+   draftChanged: function() {
+    this.dirty = true; this.draftVersion++; this.previewSequence++;
+    this.saved.textContent = _('有未应用的修改'); dom.content(this.preview, []);
+   },
    field: function(group, key, label, type, hint, choices) {
     const value = this.settings[group][key], fieldId = 'tsg-' + group + '-' + key;
     let input;
@@ -133,12 +137,67 @@ return baseclass.extend({
       this.settings.access.remote_enabled = false;
       if (this.fields['access.remote_enabled']) this.fields['access.remote_enabled'].checked = false;
      }
-     this.dirty = true; this.draftVersion++; this.previewSequence++;
-     this.saved.textContent = _('有未应用的修改'); dom.content(this.preview, []);
+     if (group === 'node' && key === 'advertise_routes') this.updateInboundTargets();
+     this.draftChanged();
     };
     input.addEventListener('change', changed); input.addEventListener('input', changed);
     this.fields[group + '.' + key] = input;
-    return E('div', { 'class': 'cbi-value' }, [E('label', { 'class': 'cbi-value-title', for: fieldId }, [label]), E('div', { 'class': 'cbi-value-field' }, [input, hint ? E('div', { 'class': 'cbi-value-description', id: fieldId + '-hint' }, [hint]) : null])]);
+    const body = [input];
+    if (hint) body.push(E('div', { 'class': 'cbi-value-description', id: fieldId + '-hint' }, [hint]));
+    return E('div', { 'class': 'cbi-value' }, [E('label', { 'class': 'cbi-value-title', for: fieldId }, [label]), E('div', { 'class': 'cbi-value-field' }, body)]);
+   },
+   inboundEditor: function(ifaces, zones) {
+    const rules = this.settings.access.inbound_rules, list = E('div', { 'class': 'tsg-grants' });
+    const locked = () => this.configBusy || !this.writable || (this.cfg.legacy && !this.cfg.managed);
+    const register = (key, el) => {
+     this.fields['grant.' + key] = el; el.disabled = !!locked(); return el;
+    };
+    const dests = E('datalist', { id: 'tsg-inbound-targets' });
+    this.updateInboundTargets = () => dom.content(dests, this.settings.node.advertise_routes.map(value => E('option', { value })));
+    this.updateInboundTargets();
+    const peers = (this.state.peers || []).flatMap(peer => (peer.ips || []).map(value => E('option', { value, label: peer.hostname })));
+    const sources = E('datalist', { id: 'tsg-inbound-peers' }, peers.concat(E('option', { value: '*', label: _('全部来源') })));
+    const exits = [['', _('选择出口')]].concat(ifaces, zones.map(z => ['@' + z.name, _('整个区域') + ' · ' + z.name]));
+    const row = (rule, i) => {
+     const field = (key, title, choices, placeholder) => {
+      const id = 'tsg-grant-' + i + '-' + key, value = rule[key];
+      const control = choices ? E('select', { id }, choices.map(([v, name]) =>
+       E('option', { value: v, selected: value === v ? '' : null }, [name])))
+       : E('input', { id, type: 'text', spellcheck: 'false', placeholder, value, list: key === 'source' ? sources.id : dests.id });
+      if (choices && !choices.some(([v]) => v === value))
+       control.appendChild(E('option', { value, selected: '' }, [value + _('（已失效）')]));
+      const change = () => {
+       if (locked() || rules[i] !== rule || rule[key] === control.value.trim()) return;
+       rule[key] = control.value.trim(); this.draftChanged();
+      };
+      control.addEventListener('input', change); control.addEventListener('change', change);
+      return E('div', {}, [E('label', { for: id }, [title]), register(i + '.' + key, control)]);
+     };
+     const remove = button(_('移除'), () => {
+      if (locked() || rules[i] !== rule) return;
+      rules.splice(i, 1); this.draftChanged(); draw();
+     });
+     remove.setAttribute('aria-label', _('移除反向规则 ') + (i + 1));
+     return E('div', { 'class': 'tsg-grant' }, [
+      field('source', _('Tailnet 来源'), null, _('节点 IP 或网段')),
+      field('via', _('本地出口'), exits),
+      field('target', _('本地目标'), null, _('设备 IP 或发布的子网')),
+      register(i + '.remove', remove)
+     ]);
+    };
+    const draw = () => {
+     for (const k of Object.keys(this.fields)) if (k.startsWith('grant.')) delete this.fields[k];
+     const add = button(_('添加允许规则'), () => {
+      if (locked()) return;
+      rules.push({ source: '', via: '', target: '' }); this.draftChanged(); draw();
+      this.fields['grant.' + (rules.length - 1) + '.source'].focus();
+     });
+     const rows = rules.map(row);
+     if (!rows.length) rows.push(E('p', { 'class': 'tsg-help' }, [_('尚未添加反向允许规则。')]));
+     dom.content(list, rows.concat(E('div', { 'class': 'tsg-toolbar' }, [register('add', add)])));
+    };
+    draw();
+    return E('div', {}, [sources, dests, list]);
    },
    buildForm: function() {
     const f = this.field.bind(this), sections = [], ifaces = this.cfg.interfaces.filter(x => x.name !== this.settings.access.interface && x.name !== 'loopback').map(x => [x.name, x.name + (x.device ? ' · ' + x.device : '')]);
@@ -158,21 +217,28 @@ return baseclass.extend({
      sections.push(E('details', {}, [E('summary', {}, [_('高级路由设置')]), f('uplink', 'table', _('专用路由表'), 'number', _('应用前检查资源冲突；不能使用 DNSRouter 的表 202。'))]));
     }
     if (kind === 'access') {
-     sections.push(section(_('LAN 访问 Tailnet'), [
-      f('access', 'lan_enabled', _('允许 LAN → Tailnet'), 'bool', _('IPv4 转发及限定范围的 SNAT。远端 ACL 看到路由器身份。')),
-      f('access', 'sources', _('允许的 LAN / VLAN'), 'multi', null, ifaces),
+     const zones = this.cfg.zones.filter(z => z.name !== this.settings.access.zone);
+     sections.push(section(_('本地网络 → Tailnet'), [
+      f('access', 'lan_enabled', _('允许访问 Tailnet 节点'), 'bool', _('使用 IPv4 转发和 SNAT，远端 ACL 看到路由器身份。')),
+      f('access', 'sources', _('本地来源接口'), 'multi', _('适用于访问 Tailnet 节点和远端子网。修改此处不会放行反向访问。'), ifaces),
       f('access', 'targets', _('Tailnet 目标网段'), 'list', _('范围必须位于 100.64.0.0/10 内。每行一个 CIDR。'))
      ]));
      sections.push(section(_('LAN 访问远端子网'), [
       f('access', 'remote_enabled', _('自动放行远端子网'), 'bool', _('使用上方选定的 LAN / VLAN，自动同步远端 IPv4 子网的转发与 SNAT。启用时同时接受远端路由；远端 ACL 使用路由器身份。')),
       f('access', 'remote_exclude', _('额外排除网段'), 'list', _('每行一个 IPv4 CIDR。与本地非默认路由、本机发布网段、本地优先网段或此列表重叠时，整条远端路由不自动放行。'))
      ]));
-     sections.push(section(_('发布与反向访问'), [
+     const inbound = [
+      f('node', 'advertise_routes', _('本机发布的子网'), 'list', _('每行一个 CIDR。发布后仍需控制台批准。新增网段不会自动添加允许规则。')),
+      f('access', 'subnet_access', _('启用反向允许规则'), 'bool', _('关闭并应用后保留规则内容，停止反向放行。已建立连接的回包、手工防火墙规则和路由器服务单独处理。'))
+     ];
+     if (this.cfg.legacy_inbound) inbound.push(notice(_('此处列出了旧版已托管的反向授权。应用后将独立保存。请核对带 * 的来源和整个区域的授权范围。')));
+     inbound.push(E('p', { 'class': 'tsg-help' }, [_('每行单独生效。来源可填节点 IP、Tailnet 网段或 *（全部来源）。目标必须在本机发布的子网内。选择接口可限定具体 VLAN。')]));
+     inbound.push(this.inboundEditor(ifaces, zones));
+     sections.push(section(_('Tailnet → 本地网络'), inbound));
+     sections.push(section(_('路由器服务与互联网出口'), [
+      f('access', 'router_access', _('允许 Tailnet 访问路由器服务'), 'bool', _('只控制访问路由器本机的入站策略。')),
       f('node', 'advertise_exit', _('提供 Exit Node'), 'bool'),
-      f('access', 'internet_zones', _('互联网出口区域'), 'multi', _('使用现有防火墙区域的 IPv4 NAT；插件维护 Exit Node IPv6 NAT。'), this.cfg.zones.filter(z => z.name !== this.settings.access.zone).map(z => [z.name, z.name])),
-      f('node', 'advertise_routes', _('发布子网'), 'list', _('每行一个 CIDR。发布、控制台批准与防火墙放行是独立步骤。')),
-      f('access', 'subnet_access', _('允许 Tailnet → 发布子网'), 'bool', _('仅向上方选择的 LAN / VLAN 区域放行所发布的目的网段。')),
-      f('access', 'router_access', _('允许 Tailnet 访问路由器服务'), 'bool', _('控制 Tailscale 防火墙区域的入站策略，与 LAN 转发分开。'))
+      f('access', 'internet_zones', _('互联网出口区域'), 'multi', _('发布子网仍按反向规则授权。互联网出口沿用区域的 IPv4 NAT，插件维护 IPv6 NAT。'), zones.map(z => [z.name, z.name]))
      ]));
      sections.push(section(_('路由接收与本地网络'), [
       f('node', 'accept_routes', _('接受远端子网路由'), 'bool', _('由 Tailscale 维护路由。关闭时也会关闭 LAN 远端子网访问。')),
@@ -199,7 +265,7 @@ return baseclass.extend({
      ]));
      this.logBox = E('div'); sections.push(section(_('日志'), [this.logBox]));
      sections.push(button(_('导出排障信息'), () => {
-      const data = { exported_at: new Date().toISOString(), version: '0.2.0', status: this.state, configuration: this.cfg.value };
+      const data = { exported_at: new Date().toISOString(), version: '0.3.0-r1', status: this.state, configuration: this.cfg.value };
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const a = E('a', { href: url, download: 'tailscale-gateway-diagnostics.json' }); document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);

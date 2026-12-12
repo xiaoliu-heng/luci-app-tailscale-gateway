@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { legacy_inbound, parse_inbound } from './inbound.uc';
 import { discover_subnets, known_subnets } from './subnets.uc';
 import { ROOT, RUN, STATE, run, command_json, read_json, save_json, sections, section, array, config_cursor, revision, cidr, overlaps } from './common.uc';
 
@@ -24,16 +25,26 @@ export function configuration() {
 			probes6: ['2400:3200::1', '2606:4700:4700::1111'] },
 		access: { lan_enabled: false, remote_enabled: false, remote_exclude: [], router_access: false, subnet_access: false, interface: 'tailscale',
 			device: 'tailscale0', zone: 'tailscale', sources: ['lan'], internet_zones: ['wan'],
-			targets: ['100.64.0.0/10'], local_routes: [] },
+			targets: ['100.64.0.0/10'], local_routes: [], inbound_rules: [] },
 		dns: { mode: 'off', instance: '', interval: 300, retry: 5 }
 	};
+	let legacyInbound = managed && (c.get('tailscale_gateway', 'main', 'schema') || '1') == '1';
 	if (managed) {
 		for (let group in ['uplink', 'access', 'dns']) for (let k, def in value[group]) {
 			let v = c.get('tailscale_gateway', group, k);
+			// UCI removes empty lists. In schema 2 a cleared list must not
+			// silently reselect LAN, the WAN zone or the whole Tailnet.
+			if (v == null && !legacyInbound && group == 'access' && type(def) == 'array') value[group][k] = [];
 			if (v == null) continue;
 			value[group][k] = type(def) == 'bool' ? v == '1' : type(def) == 'int' ? int(v) : type(def) == 'array' ? filter(array(v), (x) => length(x) > 0) : trim(v);
 		}
+		let a = value.access;
+		if (legacyInbound) {
+			a.inbound_rules = a.subnet_access ? legacy_inbound() : [];
+			if (!length(a.inbound_rules)) a.subnet_access = false;
+		} else a.inbound_rules = parse_inbound(a.inbound_rules);
 	} else {
+		if (!c.get('network', 'lan')) value.access.sources = [];
 		let up = c.get_all('tailscale_uplink', 'settings');
 		if (up) for (let k, def in value.uplink) {
 			if (up[k] == null) continue;
@@ -52,7 +63,7 @@ export function configuration() {
 	}
 	let instances = sections('dhcp', 'dnsmasq');
 	if (!value.dns.instance && length(instances) == 1) value.dns.instance = instances[0].name;
-	return { managed, legacy: !!c.get_all('tailscale_uplink', 'settings') || !!read_json(ROOT + '/etc/tailscale-dns-sync/owned.json', null), revision: revision(), value, native,
+	return { managed, legacy_inbound: legacyInbound, legacy: !!c.get_all('tailscale_uplink', 'settings') || !!read_json(ROOT + '/etc/tailscale-dns-sync/owned.json', null), revision: revision(), value, native,
 		interfaces: map(sections('network', 'interface'), (s) => ({ name: s.name, ...s.options })),
 		zones: map(sections('firewall', 'zone'), (s) => ({ name: s.options.name, networks: array(s.options.network) })),
 			dnsmasq: map(instances, (s) => ({ name: s.name, domain: s.options.domain || '', port: s.options.port || '53', servers: array(s.options.server) })) };
