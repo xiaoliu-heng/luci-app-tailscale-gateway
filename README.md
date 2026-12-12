@@ -7,22 +7,22 @@
 - `tailscale-gateway`：配置规划与事务、上联监测、远端子网同步、DNS 同步、状态采集与内存保护。
 - `luci-app-tailscale-gateway`：概览、节点与连接、上联策略、访问与路由、DNS、内存保护、诊断与日志。
 
-当前版本 `0.2.3-r1`。实机目标是 OpenWrt SNAPSHOT / apk / fw4 / Tailscale 1.102.3。架构无关指这些脚本和页面；目标路由器仍须安装适配自身架构的 Tailscale 和其他依赖。尚未完成稳定版 SDK、第二台硬件的兼容验证。
+当前版本 `0.3.0-r1`。本版在 OpenWrt 25.12.6 上进行了隔离测试和配置预览，早期版本在 OpenWrt SNAPSHOT 上部署过。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
 
 ## 安装
 
 从 [GitHub Releases](https://github.com/xiaoliu-heng/luci-app-tailscale-gateway/releases) 下载同一版本的两个 APK 和 `SHA256SUMS`（也可按下文从源码构建到 `dist/`），核对校验值后将两个 APK 放到目标路由器。在依赖已安装时运行：
 
 ```sh
-apk verify --allow-untrusted /tmp/tailscale-gateway-0.2.3-r1.apk /tmp/luci-app-tailscale-gateway-0.2.3-r1.apk
-apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.2.3-r1.apk /tmp/luci-app-tailscale-gateway-0.2.3-r1.apk
+apk verify --allow-untrusted /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/luci-app-tailscale-gateway-0.3.0-r1.apk
+apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.3.0-r1.apk /tmp/luci-app-tailscale-gateway-0.3.0-r1.apk
 ```
 
 这些是本地构建、未签名的包，`--allow-untrusted` 仅作用于本次安装，不修改全局信任配置。其他路由器可先从自己的 OpenWrt 软件源安装依赖，再安装本地包。
 
 安装后进入 **服务 → Tailscale 网关**。初始为观察模式，安装本身不会接管网络策略。配置完成后点击“预览接管当前配置”，检查差异，再应用。检测到本项目旧脚本时，第一次只能按现状接管，后续再修改设置。升级保留 UCI 和所有权记录；rpcd 使用 reload 保留登录会话。
 
-前提：fw4、TUN 网络模式、rpcd-mod-ucode、ucode 的 fs/uci/ubus/digest 模块、ip-full、jsonfilter，以及 BusyBox 的 flock/timeout。DNS 同步需要可读取 `tailscale dns status --json`，并选择监听 53 端口的 dnsmasq 实例。使用远端 Exit Node、userspace networking 和其他 DNS 服务的路由器不在首版接管范围。
+前提：fw4、TUN 网络模式、rpcd-mod-ucode、ucode 的 fs/uci/ubus/digest 模块、ip-full、jsonfilter，以及 flock 和 coreutils-timeout。DNS 同步需要可读取 `tailscale dns status --json`，并选择监听 53 端口的 dnsmasq 实例。使用远端 Exit Node、userspace networking 和其他 DNS 服务的路由器不在首版接管范围。
 
 ## 功能与行为
 
@@ -31,14 +31,40 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.2.3-r1.apk /tmp/
 | 概览 | 节点状态、实际出口、DNS 最近成功、当前接口和配置漂移 |
 | 节点与连接 | 登录、连接、断开、服务启停、注销；Peer 地址、直连/中继/空闲、流量与 Ping |
 | 上联策略 | 分别选择 IPv4/IPv6 优先接口，探测与失败/恢复阈值，专用路由表 |
-| 访问与路由 | 限定源 LAN/VLAN 的 IPv4 SNAT、自动接入远端子网；Exit Node、子网发布、反向访问和本地路由例外 |
+| 访问与路由 | 独立的双向授权、IPv4 SNAT、远端子网、Exit Node、子网发布和本地路由例外 |
 | DNS | MagicDNS 与 Split DNS 条件同步、实例选择、暂停、清理、手动同步与生成预览 |
 | 内存保护 | 当前 RSS、进程历史峰值、系统可用内存、回收结果；独立开关、阈值、检查间隔与冷却时间 |
 | 诊断与日志 | 路由、DNS、netcheck、fw4、服务状态、日志、导出、最近应用回滚和撤销接管 |
 
 普通流量保持系统路由的优先级。Tailscale 传输与 Exit Node 转发共用插件的专用表；首版不是全局多 WAN 管理器。优先链路不可用时退回系统路由。优先 IPv4 可用但优先 IPv6 不可用时阻断该专用表的 IPv6；IPv4/IPv6 分别探测。默认在出口改变后重连 tailscaled，以重建已有连接，因此切换可能短暂中断。
 
-LAN → Tailnet 当前仅支持 IPv4，远端 ACL 识别路由器的 SNAT 身份。反向访问、子网发布和控制台批准互相独立。Tailscale IPv6 地址不代表已实现 LAN → Tailnet IPv6 网关。
+### 分别配置两个访问方向
+
+在 **服务 → Tailscale 网关 → 访问与路由** 中，按发起连接的一方选择设置。只需访问对端的设备不必同时开启两个方向。已有连接的响应由 fw4 连接跟踪处理。
+
+| 发起方向 | 允许范围 | 关闭后的行为 |
+| --- | --- | --- |
+| 本地网络 → Tailnet | 选择本地来源接口和 Tailnet 目标网段。远端子网另有开关，沿用本地来源接口 | 撤销对应的 IPv4 转发与 SNAT，保留反向授权 |
+| Tailnet → 本地网络 | 每条规则单独指定来源 IP 或网段、本地出口和本地目标 | 撤销插件的反向允许规则，保留规则内容、子网发布和本地发起的访问 |
+
+**本地发起访问** 仅支持 IPv4。启用后使用 SNAT，远端 ACL 看到网关的 Tailnet 身份。修改本地来源接口不会改变反向允许规则。
+
+**从 Tailnet 访问本地设备** 先发布本地子网，在 Tailscale 控制台批准并为来源设备授权。启用反向规则，点击“添加允许规则”。例如，只允许一个节点访问一台服务器时可以填写下表。
+
+| Tailnet 来源 | 本地出口 | 本地目标 |
+| --- | --- | --- |
+| `100.96.0.7` | `lab` | `192.0.2.10` |
+
+该示例要求发布的子网包含 `192.0.2.10`，例如 `192.0.2.0/24`。来源和目标也可以填写 CIDR。单个 IP 按 /32 或 /128 处理。来源和目标必须使用相同地址族。来源 `*` 放行来自 Tailscale 区域的全部来源，可能包括经远端子网路由的流量。每行单独匹配，新增发布网段不会为它自动创建允许规则。
+
+- 选择具体接口时，规则同时匹配目标区域和实际出口设备。多个 VLAN 共享同一区域时可以只放行其中一个。若修改了接口对应的设备，请重新预览并应用。
+- 选择“整个区域”时，规则按区域和目标地址匹配。选用这项前请确认区域中的所有出口都符合预期。
+- 访问路由器本机由“允许 Tailnet 访问路由器服务”控制。提供 Exit Node 时，发布子网的反向限制优先于插件的互联网通用转发。预览会提示新增的限制和可能影响结果的手工规则。
+- 反向规则允许匹配地址的所有协议，不自动增加反向 SNAT。请确认本地设备有回程路由。需要按端口限制或做特殊 SNAT 时，请核对现有 fw4 规则和顺序。
+
+**从 0.2.x 升级** 时一起升级两个包并重新加载页面。在首次保存前，页面按旧版所有权记录中的实际允许规则显示反向授权，保留原有区域和目的网段。检查 `*`、整个区域及手工例外后预览并应用。保存后使用 UCI schema 2，`access.sources` 只用于本地方向，`access.inbound_rules` 每行保存一条反向授权，格式为 `来源 出口 目标`。接口用逻辑接口名，区域用 `@区域名`。手工规则不会被自动接管或删除，可能继续放行或阻断访问。旧版不知道新字段，回退软件包前先回滚配置。
+
+### 远端子网和 DNS
 
 远端子网在 **访问与路由 → LAN 访问远端子网 → 自动放行远端子网** 开启，沿用上方选择的 LAN / VLAN。此开关同时启用 Tailscale 原生 `accept-routes`；路由安装、撤回和子网路由器选择由 Tailscale 维护，插件只同步转发与 SNAT。关闭 LAN 访问开关保留路由接收；关闭“接受远端子网路由”会同时关闭 LAN 远端访问。
 

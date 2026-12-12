@@ -12,9 +12,19 @@ import { config_cursor } from '/tmp/tsg-dev/root/usr/share/tailscale-gateway/com
 let c = config_cursor(); c.delete('firewall', 'tsg_zone', 'device'); c.commit('firewall');
 collect(); let cfg = configuration();
 cfg.value.node.accept_routes = true; cfg.value.access.remote_enabled = true; cfg.value.access.sources = ['office'];
+cfg.value.node.advertise_routes = ['192.0.2.0/24', '2001:db8:41::/64'];
+cfg.value.node.advertise_exit = true;
+cfg.value.access.lan_enabled = true;
+cfg.value.access.subnet_access = true;
+cfg.value.access.inbound_rules = [
+ { source: '100.96.0.7', via: 'lab', target: '192.0.2.10' },
+ { source: 'fd7a:115c:a1e0::7', via: 'lab', target: '2001:db8:41::10' },
+ { source: '100.96.0.8', via: '@wan', target: '192.0.2.11' }
+];
 apply_config({ revision: cfg.revision, value: cfg.value, adopt: true }, 'cccccccccccccccccccccccc');
 c = config_cursor();
-c.set('firewall', 'inside', 'device', ['br-fixture']);
+c.set('firewall', 'inside', 'device', ['br-fixture', 'br-lab']);
+c.set('firewall', 'outside', 'device', ['fixture-uplink']);
 c.set('firewall', 'tsg_zone', 'device', ['tailscale0']); c.commit('firewall');
 '''
 r = subprocess.run(['ssh', host, 'TSG_ROOT=/tmp/tsg-dev/fixture ucode -'], input=prepare, text=True, capture_output=True)
@@ -34,6 +44,18 @@ assert 'tsg_remote' not in '\n'.join(line for line in r.stderr.splitlines() if '
 assert 'ip saddr 172.16.9.0/24 ip daddr @tsg_remote_active' in r.stdout, r.stdout
 assert 'include "/tmp/tsg-dev/fixture/etc/tailscale-gateway/subnet-guard.nft"' in r.stdout
 assert 'set tsg_remote_sources' in r.stdout and 'set tsg_remote_known' in r.stdout
+def chain(name):
+    return r.stdout.split('chain ' + name + ' {', 1)[1].split('\n\t}', 1)[0]
+forward = chain('forward_tailscale')
+grants = [line for line in forward.splitlines() if 'Allow-Tailscale-to-Subnet' in line]
+assert len(grants) == 3, forward
+assert all(part in grants[0] for part in ('oifname "br-lab"', 'ip saddr 100.96.0.7', 'ip daddr 192.0.2.10', 'accept_to_inside')), forward
+assert all(part in grants[1] for part in ('oifname "br-lab"', 'ip6 saddr fd7a:115c:a1e0::7', 'ip6 daddr 2001:db8:41::10')), forward
+assert 'br-fixture' not in forward and 'ip saddr 100.96.0.8' in grants[2] and 'accept_to_wan' in grants[2], forward
+assert 'ip daddr 192.0.2.0/24 counter jump reject_to_wan' in forward, forward
+assert forward.index(grants[2]) < forward.index('Restrict-Exit-to-Published-Subnet') < forward.index('Accept tailscale to wan forwarding'), forward
+assert 'ip saddr 172.16.9.0/24 ip daddr 100.64.0.0/10' in chain('forward_inside')
+assert '192.0.2.0/24' not in chain('srcnat_tailscale')
 r = subprocess.run(['ssh', host, 'nft -c -f -'], input=r.stdout, text=True, capture_output=True)
 if r.returncode: sys.exit(r.stderr)
 print('PASS installed fw4 renders scoped forwarding, all sets and guard/SNAT include; kernel nft syntax check passed without activation')

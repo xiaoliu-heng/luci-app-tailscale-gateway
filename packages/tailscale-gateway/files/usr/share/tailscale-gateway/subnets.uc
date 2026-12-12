@@ -16,7 +16,7 @@ function prefix(value) {
 
 export function known_subnets() {
 	return filter(split(trim(fs.readfile(KNOWN) || ''), '\n'), (p) => p && prefix(p) == p);
-}
+};
 
 export function subnet_guard(device) {
 	id(device);
@@ -28,7 +28,7 @@ export function subnet_guard(device) {
 		' ip daddr @tsg_remote_known ip daddr != @tsg_remote_active counter reject with icmp type admin-prohibited\n}\n' +
 		'chain tsg_remote_snat {\n type nat hook postrouting priority 99; policy accept;\n' +
 		' oifname "' + device + '" ip saddr @tsg_remote_sources ip daddr @tsg_remote_active counter masquerade\n}\n';
-}
+};
 
 export function discover_subnets(cfg, snap, known) {
 	let candidates = {}, active = [], remembered = [], rows = [];
@@ -76,7 +76,7 @@ export function discover_subnets(cfg, snap, known) {
 		push(rows, { cidr: p, peers: r.peers, state, reason });
 	}
 	return { active, known: remembered, rows };
-}
+};
 
 function ip_number(address) {
 	let bytes = iptoarr(address);
@@ -112,7 +112,7 @@ export function set_matches(document, name, wanted) {
 		// ranges rather than JSON spelling or cached results of a previous run.
 		return set?.type == 'ipv4_addr' && equal(ranges(set.elem || []), ranges(wanted));
 	} catch (e) { return false; }
-}
+};
 
 function update_sets(active, known) {
 	let applied = command_json(['/usr/sbin/nft', '-j', 'list', 'set', 'inet', 'fw4', 'tsg_remote_active'], null);
@@ -159,4 +159,4 @@ export function sync_subnets(cfg, snap) {
 		active: error ? [] : result.active, rows: result?.rows || [], known: error ? old : result.known };
 	save_json(RUN + '/subnets.json', status);
 	return status;
-}
+};

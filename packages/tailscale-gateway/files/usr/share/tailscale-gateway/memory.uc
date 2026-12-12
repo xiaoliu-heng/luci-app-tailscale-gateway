@@ -14,7 +14,7 @@ export function memory_settings() {
 		available_low_mib: int(c.get('tailscale_memory', 'main', 'available_low_kib') || '81920') / 1024,
 		interval: int(c.get('tailscale_memory', 'main', 'interval') || '10'),
 		cooldown: int(c.get('tailscale_memory', 'main', 'cooldown') || '60') };
-}
+};
 
 export function validate_memory(value) {
 	if (type(value) != 'object' || type(value.enabled) != 'bool') die('内存保护开关必须为布尔值。');
@@ -24,7 +24,7 @@ export function validate_memory(value) {
 		available_low_mib: integer(value.available_low_mib, 32, 128, '系统可用内存阈值（MiB）'),
 		interval: integer(value.interval, 10, 60, '检查间隔（秒）'),
 		cooldown: integer(value.cooldown, 30, 300, '回收冷却时间（秒）') };
-}
+};
 
 function kib(text, field) {
 	for (let line in split(text || '', '\n')) {
@@ -88,7 +88,7 @@ export function memory_status() {
 		service: guard_service(), protection: same ? cached : null, events: events(),
 		go_budget: { configured_limit, configured_gogc, running_limit: env.GOMEMLIMIT || null, running_gogc: env.GOGC || null,
 			pending: !!proc && ((configured_limit && configured_limit != env.GOMEMLIMIT) || (configured_gogc && configured_gogc != env.GOGC)) } };
-}
+};
 
 function checked(argv) {
 	let r = run(argv, 15); if (r.code) die(r.output || '内存保护服务操作失败。');
@@ -147,4 +147,4 @@ export function apply_memory(input) {
 	} catch (e) { run(['/bin/rm', '-rf', work]); die(e.message || '' + e); }
 	run(['/bin/rm', '-rf', work]);
 	return result;
-}
+};

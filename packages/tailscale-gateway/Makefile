@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tailscale-gateway
-PKG_VERSION:=0.2.3
+PKG_VERSION:=0.3.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 
@@ -11,7 +11,7 @@ define Package/tailscale-gateway
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Tailscale gateway policies and DNS synchronization
-  DEPENDS:=+tailscale +ip-full +firewall4 +busybox +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-digest +jsonfilter
+  DEPENDS:=+tailscale +ip-full +firewall4 +busybox +coreutils-timeout +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-digest +jsonfilter
   PKGARCH:=all
 endef
 

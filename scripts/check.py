@@ -25,9 +25,11 @@ with tarfile.open(fileobj=buf, mode='w') as t:
     rpc = rpc.replace(b'/usr/share/tailscale-gateway/', b'/tmp/tsg-dev/root/usr/share/tailscale-gateway/')
     info = tarfile.TarInfo('rpc.uc'); info.size = len(rpc); t.addfile(info, io.BytesIO(rpc))
 subprocess.run(['ssh', host, 'mkdir -p /tmp/tsg-dev && tar -xf - -C /tmp/tsg-dev'], input=buf.getvalue(), check=True)
-for p in base.joinpath('usr/share/tailscale-gateway').glob('*.uc'):
-    mode = '-c' if p.name in ['main.uc', 'dns-render.uc', 'event-reader.uc'] else '-c,module'
-    r = subprocess.run(['ssh', host, f'ucode {mode} -o {stage}/check.ucb {stage}/root/usr/share/tailscale-gateway/{p.name}'], capture_output=True, text=True)
+for name in ['main.uc', 'dns-render.uc', 'event-reader.uc']:
+    # Stable ucode does not accept -c,module. Compile the entry points;
+    # their transitive imports compile all modules in module context.
+    p = base / 'usr/share/tailscale-gateway' / name
+    r = subprocess.run(['ssh', host, f'ucode -c -o {stage}/check.ucb {stage}/root/usr/share/tailscale-gateway/{p.name}'], capture_output=True, text=True)
     if r.returncode: errors.append(f'{p.name}: {r.stderr}')
 r = subprocess.run(['ssh', host, f'ucode -c -o {stage}/rpc.ucb {stage}/rpc.uc'], capture_output=True, text=True)
 if r.returncode: errors.append(f'RPC: {r.stderr}')

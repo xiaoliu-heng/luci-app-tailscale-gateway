@@ -45,7 +45,7 @@ return view.extend({
   const pending = sessionStorage.getItem('tsg-memory-job');
   if (pending && this.writable) this.watchJob(pending);
   return E('div', {}, [
-   E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.2.3-r1' }),
+   E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.3.0-r1' }),
    E('div', { 'class': 'tsg-app' }, [
     E('h2', {}, [_('Tailscale 网关 · 内存保护')]),
     E('p', { 'class': 'tsg-intro' }, [_('查看进程占用并回收闲置内存。保存设置只更新内存保护服务。')]),

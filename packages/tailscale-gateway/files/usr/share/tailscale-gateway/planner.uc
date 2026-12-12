@@ -1,9 +1,8 @@
 import * as fs from 'fs';
+import { inbound_resources, validate_inbound } from './inbound.uc';
 import { GUARD, KNOWN, subnet_guard } from './subnets.uc';
-import { ROOT, RUN, STATE, read_json, section, sections, array, equal, stable, id, integer, cidr, overlaps, revision, pending_edits, command_json } from './common.uc';
+import { ROOT, RUN, STATE, read_json, section, sections, array, equal, id, integer, cidr, overlaps, revision, pending_edits, command_json } from './common.uc';
 import { configuration, source_networks } from './state.uc';
-
-const list_fields = { probes: true, probes6: true, sources: true, internet_zones: true, targets: true, local_routes: true };
 
 function bool(v, name) { if (type(v) != 'bool') die(name + ' must be a boolean'); return v; }
 function list(v, limit) {
@@ -14,13 +13,14 @@ function list(v, limit) {
 }
 export function validate(raw, env) {
 	if (type(raw) != 'object') die('Missing configuration');
-	let current = configuration().value, out = {};
+	let current = (env || configuration()).value, out = {};
 	for (let g in keys(current)) {
 		if (type(raw[g]) != 'object') die('Missing section: ' + g);
 		out[g] = {};
 		for (let k in keys(raw[g])) if (current[g][k] == null) die('Unknown setting: ' + g + '.' + k);
 		for (let k, def in current[g]) {
 			let v = raw[g][k];
+			if (g == 'access' && k == 'inbound_rules') continue; // Validated with the normalized published routes below.
 			if (type(def) == 'bool') out[g][k] = bool(v, k);
 			else if (type(def) == 'array') out[g][k] = list(v);
 			else if (type(def) == 'int') out[g][k] = integer(v, 0, 65535, k);
@@ -55,9 +55,14 @@ export function validate(raw, env) {
 		for (let v in u[k]) if (!iptoarr(v) || length(iptoarr(v)) != (k == 'probes' ? 4 : 16)) die('Invalid probe address');
 	}
 	if (u.enabled && ((u.preferred && !length(u.probes)) || (u.preferred6 && !length(u.probes6)))) die('Selected uplinks require probe addresses');
-	for (let iface in a.sources) { id(iface); if (!section('network', iface) || iface == a.interface) die('Invalid source interface: ' + iface); }
+	for (let iface in a.sources) {
+		id(iface);
+		if (iface == a.interface || iface == 'loopback' || ((a.lan_enabled || a.remote_enabled) && section('network', iface)?.type != 'interface'))
+			die('无效的本地来源接口：' + iface);
+	}
 	if (a.lan_enabled && (!length(a.sources) || !length(a.targets))) die('Select source networks and Tailnet targets');
 	let zones = map(sections('firewall', 'zone'), (s) => s.options.name);
+	a.inbound_rules = validate_inbound(raw.access.inbound_rules, a, n.advertise_routes, zones);
 	for (let zone in a.internet_zones) if (index(zones, zone) < 0 || zone == a.zone) die('Invalid Internet firewall zone');
 	if (n.advertise_exit && !length(a.internet_zones)) die('Exit Node requires an Internet zone');
 	if (index(['off', 'paused', 'sync'], d.mode) < 0) die('Invalid DNS mode');
@@ -69,7 +74,7 @@ export function validate(raw, env) {
 		if (d.mode == 'sync' && inst.options.port && inst.options.port != '53') die('DNS synchronization currently requires a port 53 dnsmasq instance');
 	}
 	return out;
-}
+};
 
 function zone_for(iface) {
 	let found = filter(sections('firewall', 'zone'), (s) => index(array(s.options.network), iface) >= 0);
@@ -145,12 +150,9 @@ export function resources(cfg, adopt, manifest, snapshot) {
 		// nft include applies the same destination set and this source set.
 		add('firewall', 'ipset', 'tsg_remote_sources', { name: 'tsg_remote_sources', family: 'ipv4', match: ['src_net'], entry: source_cidrs });
 	}
-	if (a.subnet_access) for (let i, iface in a.sources) for (let j, route in n.advertise_routes) {
-		let zone = zone_for(iface), family = length(iptoarr(split(route, '/')[0])) == 4 ? 'ipv4' : 'ipv6';
-		add('firewall', 'rule', 'tsg_subnet_' + i + '_' + j, { name: 'Allow-Tailscale-to-Subnet', src: a.zone, dest: zone, dest_ip: route, family, proto: 'all', target: 'ACCEPT' });
-	}
+	inbound_resources(cfg, manifest, snapshot, add);
 	return out;
-}
+};
 
 export function make_plan(input) {
 	let env = configuration(), snap = read_json(RUN + '/snapshot.json', {}), manifest = read_json(STATE + '/owned.json', { resources: [] });
@@ -230,26 +232,37 @@ export function make_plan(input) {
 	if (cfg.dns.mode != env.value.dns.mode || cfg.dns.instance != env.value.dns.instance) push(impacts, '更新 DNS 同步；规则变化时 reload dnsmasq');
 	if (!env.managed) push(impacts, '接管旧上联与 DNS 同步服务，保持 Tailscale 身份');
 	if (cfg.node.advertise_exit || length(cfg.node.advertise_routes)) push(warnings, '发布路由仍受 Tailscale 控制台批准与 ACL 限制。');
+	if (env.legacy_inbound) push(impacts, '按旧版托管规则保存独立的反向权限。以后修改来源接口或新增发布网段不会自动放行反向访问。');
+	let external = filter([...sections('firewall', 'rule'), ...sections('firewall', 'forwarding')], (s) =>
+		s.options.src == cfg.access.zone && s.options.dest && s.options.enabled != '0' && index(allowed, 'firewall.' + s.name) < 0);
+	if (length(external)) push(warnings, '以下手工转发规则仍会影响反向访问，请核对防火墙顺序：' +
+		join('、', map(external, (s) => s.options.name || s.name)));
+	if (cfg.access.subnet_access && length(filter(cfg.access.inbound_rules, (r) => r.source == '*')))
+		push(warnings, '反向规则中有允许全部来源的条目。请确认目标范围与 Tailnet ACL。');
+	if (length(filter(diffs, (d) => index(d.resource, 'firewall.tsg_exit_guard_') == 0 && d.after)))
+		push(impacts, '限制 Exit Node 的通用转发，未获反向授权的流量无法经该出口访问发布子网。');
 	if (cfg.access.remote_enabled) {
 		push(impacts, '自动同步远端 IPv4 子网的 LAN 转发与 SNAT');
 		push(warnings, '已识别的远端网段在路由撤回后保持出口保护；手动排除或关闭功能会清除对应保护。');
 	}
 	if (cfg.access.lan_enabled || cfg.access.remote_enabled) push(warnings, 'LAN 访问采用 SNAT；远端 ACL 识别路由器身份。');
 	return { revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts, adopt: !env.managed, created_at: time() };
-}
+};
 
 export function store_config(c, cfg, managed) {
 	c.set('tailscale_gateway', 'main', 'gateway');
 	c.set('tailscale_gateway', 'main', 'managed', managed ? '1' : '0');
-	c.set('tailscale_gateway', 'main', 'schema', '1');
+	c.set('tailscale_gateway', 'main', 'schema', '2');
 	for (let group in ['uplink', 'access', 'dns']) {
 		c.delete('tailscale_gateway', group); c.set('tailscale_gateway', group, group);
 		for (let k, v in cfg[group]) {
+			if (group == 'access' && k == 'inbound_rules')
+				v = map(v, (r) => join(' ', [r.source, r.via, r.target]));
 			if (type(v) == 'array' && !length(v)) { c.set('tailscale_gateway', group, k, ''); continue; }
 			c.set('tailscale_gateway', group, k, type(v) == 'bool' ? (v ? '1' : '0') : type(v) == 'int' ? '' + v : v);
 		}
 	}
-}
+};
 
 export function release_plan(input) {
 	let env = configuration(), manifest = read_json(STATE + '/owned.json', null);
@@ -271,4 +284,4 @@ export function release_plan(input) {
 	return { revision: env.revision, config: cfg, resources: desired, previous: manifest, diffs,
 		warnings: ['恢复接管前的原生偏好与托管资源；保留无关配置。'], impacts: ['停止网关扩展服务', '恢复原有服务的启用状态'],
 		adopt: false, release: true, native_target: manifest.native_original, created_at: time() };
-}
+};

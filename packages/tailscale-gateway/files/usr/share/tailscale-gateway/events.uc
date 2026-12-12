@@ -25,7 +25,7 @@ export function decoder(consume) {
 		}
 		if (depth) frame += substr(chunk, start);
 	};
-}
+};
 
 export function tailscale_filter() {
 	let peers = {};
@@ -51,7 +51,7 @@ export function tailscale_filter() {
 			if (index(['NodeID', 'DERPRegion', 'DERPHome', 'Endpoints', 'Online', 'LastSeen'], key) < 0) changed = true;
 		return changed;
 	};
-}
+};
 
 export function line_targets(source, line) {
 	if (source == 'firewall') {
@@ -68,4 +68,4 @@ export function line_targets(source, line) {
 		return match(line, /(^|\s)(inet |link\/|state )/) ? ['subnets', 'dns', 'collector'] : ['subnets', 'collector'];
 	}
 	return [];
-}
+};
