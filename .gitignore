@@ -27,6 +27,8 @@
 !/tests/dns.py
 !/tests/uplink.py
 !/tests/ui.cjs
+!/tests/aliases-ui.cjs
+!/tests/aliases.uc
 !/tests/advanced-ui.cjs
 !/tests/summary.cjs
 !/tests/acl.py

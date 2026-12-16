@@ -55,6 +55,7 @@ with tarfile.open(fileobj=buf,mode='w') as t:
  for name,content in files.items():
   b=content.encode(); info=tarfile.TarInfo('fixture/'+name); info.size=len(b); info.mode=0o755 if name.startswith('usr/libexec/') else 0o600;t.addfile(info,io.BytesIO(b))
 subprocess.run(['ssh',host,'rm -rf /tmp/tsg-dev/fixture && tar -xf - -C /tmp/tsg-dev && mkdir -p /tmp/tsg-dev/fixture/tmp/.uci /tmp/tsg-dev/fixture/var/run/tailscale-gateway /tmp/tsg-dev/fixture/etc/tailscale-gateway'],input=buf.getvalue(),check=True)
+subprocess.run(['ssh', host, 'cd /tmp/tsg-dev && rm -rf aliases-fixture && cp -a fixture aliases-fixture && TSG_ROOT=/tmp/tsg-dev/aliases-fixture ucode /tmp/tsg-dev/tests/aliases.uc'], check=True)
 subprocess.run(['ssh', host, 'cd /tmp/tsg-dev && rm -rf inbound-fixture && cp -a fixture inbound-fixture && TSG_ROOT=/tmp/tsg-dev/inbound-fixture ucode /tmp/tsg-dev/tests/inbound.uc'], check=True)
 r=subprocess.run(['ssh',host,'TSG_ROOT=/tmp/tsg-dev/fixture ucode /tmp/tsg-dev/tests/validation.uc'],capture_output=True,text=True)
 print(r.stdout);print(r.stderr,end='')

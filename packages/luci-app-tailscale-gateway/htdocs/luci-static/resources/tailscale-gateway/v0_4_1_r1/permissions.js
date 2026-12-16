@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require dom';
+'require tailscale-gateway.v0_4_1_r1.aliases as aliases';
 
 function note(message) { return E('div', { 'class': 'tsg-caption' }, [message]); }
 function disclosure(title, body, extra) {
@@ -24,19 +25,8 @@ function register(p, key, el) {
 
 // Only individual addresses can have a device name. A name never replaces the
 // IP in the editor or the payload. An unavailable host-hints RPC is harmless.
-function deviceNames(p) {
- const peers = new Map(), clients = new Map();
- for (const peer of p.state.peers || []) {
-  for (const ip of peer.ips || []) peers.set(ip, peer.hostname || '');
- }
- for (const item of Object.values(p.hostHints || {})) {
-  if (!item || !item.name) continue;
-  for (const ip of [...(item.ipaddrs || []), ...(item.ip6addrs || [])]) clients.set(ip, item.name);
- }
- return { peers, clients };
-}
 function endpoint(ip, names, fallback) {
- const single = host(ip), name = single && names.get(single);
+ const single = host(ip), name = single && names.get(aliases.address(single));
  return E('div', { 'class': 'tsg-end' }, [
   E('span', { 'class': 'tsg-device-icon', 'aria-hidden': 'true' }),
   E('div', {}, [E('strong', {}, [name || single || fallback]), ...(name ? [note(single)] : [])])
@@ -64,14 +54,23 @@ function checkList(p, key, label, choices) {
 }
 
 function grants(p, interfaces, zones) {
- const rules = p.settings.access.inbound_rules, names = deviceNames(p);
+ const rules = p.settings.access.inbound_rules;
+ let names = aliases.inventory(p), refreshRows = [];
  const originalSnat = new Map(rules.map(r => [r, !!r.snat]));
  const container = E('div', { 'class': 'tsg-grants' }), openRows = new Set(), openGroups = new Set();
  const dests = E('datalist', { id: 'tsg-inbound-targets' });
  const opts = map => Array.from(map, ([value, label]) => E('option', { value, label }));
  p.updateInboundTargets = () => dom.content(dests, opts(names.clients).concat(p.settings.node.advertise_routes.map(value => E('option', { value }))));
  p.updateInboundTargets();
- const sources = E('datalist', { id: 'tsg-inbound-peers' }, opts(names.peers).concat(E('option', { value: '*', label: _('全部来源') })));
+ const sources = E('datalist', { id: 'tsg-inbound-peers' });
+ const updateSources = () => dom.content(sources, opts(names.peers).concat(E('option', { value: '*', label: _('全部来源') })));
+ updateSources();
+ // Refresh labels only. Rebuilding the form would lose focus and draft state.
+ p.updateGrantNames = () => {
+  names = aliases.inventory(p);
+  updateSources(); p.updateInboundTargets();
+  refreshRows.forEach(refresh => refresh());
+ };
  const exits = [['', _('选择出口')]].concat(interfaces, zones.map(z => ['@' + z.name, scope('@' + z.name)]));
  const valid = el => !locked(p) && p.settings.access.inbound_rules === rules && el.disabled !== true;
  function row(i) {
@@ -132,6 +131,7 @@ function grants(p, interfaces, zones) {
   ]);
   editor.hidden = !openRows.has(rule);
   help.hidden = editor.hidden && !!rule.snat === !!originalSnat.get(rule);
+  refreshRows.push(refresh);
   refresh();
   return E('div', { 'class': 'tsg-grant', 'data-index': i }, [
    E('div', { 'class': 'tsg-flow' }, [path, E('div', { 'class': 'tsg-actions' }, [
@@ -161,7 +161,7 @@ function grants(p, interfaces, zones) {
  function draw() {
   for (const k of Object.keys(p.fields)) if (k.startsWith('grant.')) delete p.fields[k];
   const groups = new Map(), individual = [], networks = [];
-  counts = [];
+  counts = []; refreshRows = [];
   rules.forEach((r, i) => {
    if (!r.source || !r.target || !r.via || (host(r.target) && host(r.source))) individual.push(i);
    else {

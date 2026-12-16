@@ -28,6 +28,7 @@ const context = {
 function loadModule(name) {
  return vm.runInNewContext('(function(){' + fs.readFileSync(path.join(root, version, name + '.js'), 'utf8') + '\n})()', context);
 }
+context.aliases = loadModule('aliases');
 context.permissions = loadModule('permissions');
 context.summary = loadModule('summary');
 const moduleValue = loadModule('ui');
@@ -102,7 +103,7 @@ async function test(name, fn) { await fn(); console.log('PASS ' + name); count++
   assert.equal(p.fields['grant.0.target'].value,'192.0.2.10/32');
   handlers.config = async () => ok(cfg); handlers.status = async () => ok(p.state);
   handlers.getHostHints = async () => { throw new Error('denied'); };
-  assert.equal(Object.keys((await p.load())[2]).length,0);
+  assert.equal(Object.keys((await p.load())[2].hints).length,0);
  });
  await test('invalid empty selections and unfinished grants give feedback before RPC', async () => {
   const p = page('access',policy()); let calls = 0;

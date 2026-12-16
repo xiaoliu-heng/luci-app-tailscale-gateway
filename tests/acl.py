@@ -25,11 +25,15 @@ try:
     ubus('grant',{'ubus_rpc_session':session,'scope':'ubus','objects':objects})
     assert rpc(session,'status',{})['result'][0]==0
     assert rpc(session,'memory_status',{})['result'][0]==0
+    aliases=rpc(session,'aliases',{})['result']
+    assert aliases[0]==0 and aliases[1]['ok'] and isinstance(aliases[1]['data']['entries'],list)
+    assert rpc(session,'alias_set',{'data':{}})['error']['code']==-32002
+    assert rpc('0'*32,'alias_set',{'data':{}})['error']['code']==-32002
     assert rpc(session,'apply',{'data':{}})['error']['code']==-32002
     assert rpc(session,'subnet_sync',{'data':{}})['error']['code']==-32002
     assert rpc(session,'memory_apply',{'data':{}})['error']['code']==-32002
     assert rpc('0'*32,'memory_apply',{'data':{}})['error']['code']==-32002
     assert rpc('0'*32,'apply',{'data':{}})['error']['code']==-32002
-    print('PASS read-only session can inspect gateway/memory status but cannot apply; anonymous writes denied')
+    print('PASS read-only session can inspect gateway/memory status and aliases but cannot apply or rename; anonymous writes denied')
 finally:
     ubus('destroy',{'ubus_rpc_session':session})
