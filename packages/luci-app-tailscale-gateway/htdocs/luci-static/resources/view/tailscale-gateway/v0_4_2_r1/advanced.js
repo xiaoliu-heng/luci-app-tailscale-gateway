@@ -3,8 +3,8 @@
 'require ui';
 'require poll';
 'require dom';
-'require tailscale-gateway.v0_4_1_r1.ui as gateway';
-'require tailscale-gateway.v0_4_1_r1.memory as memory';
+'require tailscale-gateway.v0_4_2_r1.ui as gateway';
+'require tailscale-gateway.v0_4_2_r1.memory as memory';
 
 const tabs = { dns: _('DNS'), uplink: _('上联策略'), memory: _('内存保护'), diagnostics: _('诊断与日志') };
 function selectedTab() {
@@ -49,7 +49,7 @@ return view.extend({
    if (this.active?.dirty) { event.preventDefault(); event.returnValue = ''; }
   });
   return E('div', { 'class': 'tsg-app tsg-advanced' }, [
-   E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.4.1-r1' }),
+   E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.4.2-r1' }),
    E('h2', {}, [E('span', { 'class': 'tsg-brand' }, [_('Tailscale 网关')]), _('高级设置')]), nav, this.feedback, this.content
   ]);
  },

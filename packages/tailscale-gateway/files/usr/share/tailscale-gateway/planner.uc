@@ -1,3 +1,4 @@
+import { resolve_inbound } from './egress.uc';
 import * as fs from 'fs';
 import { inbound_resources, matching_snats, validate_inbound } from './inbound.uc';
 import { GUARD, KNOWN, subnet_guard } from './subnets.uc';
@@ -162,7 +163,9 @@ export function make_plan(input) {
 	if (env.native.exit_node) die('请先停止使用其他 Exit Node，再接管网关策略。');
 	if (!env.managed && input.adopt != true) die('首次应用需要明确接管当前配置。');
 	if ((fs.readfile(GUARD) || null) != (manifest.subnet_guard || null)) die('子网出口保护文件被外部修改，请先恢复托管文件。');
-	let cfg = validate(input.value, env), wanted = resources(cfg, !env.managed, manifest, snap), diffs = [], warnings = [], impacts = [];
+	let cfg = validate(input.value, env), diffs = [], warnings = [], impacts = [];
+	let resolved = resolve_inbound(cfg, env, snap, warnings, impacts);
+	let wanted = resources(cfg, !env.managed, manifest, snap);
 	if (snap.kernel_tun == false) die('网关转发需要内核 TUN 接口，不支持 userspace networking 模式。');
 	if (length(snap.tun_devices || []) && index(snap.tun_devices, cfg.access.device) < 0) die('所选设备不是当前 Tailscale TUN 接口。请先在原生服务中配置设备名。');
 	if (!env.managed && env.legacy && !equal(cfg, env.value)) die('请先按现有配置接管旧服务，接管完成后再调整设置。');
@@ -259,7 +262,7 @@ export function make_plan(input) {
 		push(warnings, '已识别的远端网段在路由撤回后保持出口保护；手动排除或关闭功能会清除对应保护。');
 	}
 	if (cfg.access.lan_enabled || cfg.access.remote_enabled) push(warnings, 'LAN 访问采用 SNAT；远端 ACL 识别路由器身份。');
-	return { revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts,
+	return { ...resolved, revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts,
 		snat_candidates: map(candidates, (s) => ({ id: s.name, label: s.options.name || s.name })), replacement,
 		adopt: !env.managed, created_at: time() };
 };

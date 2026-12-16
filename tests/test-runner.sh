@@ -42,6 +42,19 @@ case "$cmd" in
    ucode /tmp/tsg-dev/tests/fake-nft.uc "$2"
   fi;;
  /sbin/ip)
+  # The egress fixture can change the forwarded lookup independently from
+  # the main table. Other tests keep their empty routing views.
+  case "$*" in
+   '-4 -j route show table main'|'-6 -j route show table main')
+    file="$TSG_ROOT/egress-main${1}.json";;
+   '-4 -j route get 192.0.2.'*|'-6 -j route get 2001:db8:41:'*)
+    file="$TSG_ROOT/egress-get${1}.json";;
+   *) file='';;
+  esac
+  if [ -n "$file" ]; then
+    if [ -f "$file" ]; then cat "$file"; else echo '[]'; fi
+    exit 0
+  fi
   if [ "$*" = '-4 -j route show table 52' ]; then
     [ ! -e "$TSG_ROOT/fail-routes" ] || exit 1
     if [ -f "$TSG_ROOT/routes4.json" ]; then cat "$TSG_ROOT/routes4.json"; else echo '[]'; fi

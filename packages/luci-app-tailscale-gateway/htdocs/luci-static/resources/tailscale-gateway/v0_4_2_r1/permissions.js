@@ -1,7 +1,7 @@
 'use strict';
 'require baseclass';
 'require dom';
-'require tailscale-gateway.v0_4_1_r1.aliases as aliases';
+'require tailscale-gateway.v0_4_2_r1.aliases as aliases';
 
 function note(message) { return E('div', { 'class': 'tsg-caption' }, [message]); }
 function disclosure(title, body, extra) {
@@ -14,13 +14,103 @@ function host(address) {
  const [ip, bits] = address.split('/');
  return ip && ip !== '*' && (!bits || bits === (ip.includes(':') ? '128' : '32')) ? ip : null;
 }
-function scope(via) { return via.startsWith('@') ? _('整个区域') + ' ' + via.slice(1) : via || _('待选出口'); }
+function scope(via) {
+ if (via === ':auto') return _('自动识别');
+ return via.startsWith('@') ? _('整个区域') + ' ' + via.slice(1) : via || _('待选出口');
+}
 function origin(src) { return src === '*' ? _('全部来源（*）') : src || _('待选来源'); }
 function locked(p) { return !!(p.configBusy || !p.writable || (p.cfg.legacy && !p.cfg.managed)); }
 function register(p, key, el) {
  el.disabled = locked(p);
  p.fields[key] = el;
  return el;
+}
+
+// The status report describes the saved configuration, never the draft.
+// Join by identity so deleting or regrouping a row cannot move its warning.
+function report(p) {
+ const state = p.state || {};
+ const stale = state.checked_at && Date.now() / 1000 - state.checked_at > 90;
+ return stale || p.reportUnavailable ? {} : state.inbound || {};
+}
+const tuple = (source, target, via) => JSON.stringify([source, target, via]);
+function checks(p, value) {
+ const { access, node } = value, saved = p.cfg.value;
+ const sameContext = access.subnet_access === saved.access.subnet_access &&
+  access.interface === saved.access.interface && access.device === saved.access.device && access.zone === saved.access.zone &&
+  JSON.stringify(node.advertise_routes) === JSON.stringify(saved.node.advertise_routes);
+ const original = new Set((saved.access.inbound_rules || []).map(r => tuple(r.source, r.target, r.via)));
+ const observed = new Map((report(p).rules || []).map(r => [tuple(r.source, r.target, r.configured), r]));
+ return (access.inbound_rules || []).map(rule => {
+  if (!access.subnet_access) return { state: 'disabled' };
+  const key = tuple(rule.source, rule.target, rule.via);
+  if (!sameContext || !original.has(key) || rule.via === ':auto') return { state: 'draft' };
+  const row = observed.get(key);
+  return row && row.state !== 'disabled' ? row : { state: 'unknown' };
+ });
+}
+function issues(rows) {
+ const mismatch = rows.filter(r => r.state === 'mismatch').length;
+ const uncertain = rows.filter(r => r.state === 'unknown' || r.state === 'ambiguous').length;
+ return [mismatch && mismatch + _(' 条出口不匹配'), uncertain && uncertain + _(' 条出口未验证')].filter(Boolean).join(' · ');
+}
+function egressText(row) {
+ return [row.via, row.device && row.device !== row.via && row.device, row.zone && _('区域 ') + row.zone].filter(Boolean).join(' · ');
+}
+function warning(row) {
+ if (row.state === 'mismatch') return _('出口不匹配') + (row.via ? _('，当前路由经 ') + egressText(row) : '');
+ if (row.state === 'ambiguous') return _('出口未验证，存在多个候选');
+ if (row.state === 'unknown') return _('出口未验证');
+ return '';
+}
+function routeList(p, list) {
+ const routes = new Map((report(p).routes || []).map(row => [row.target, row]));
+ const published = p.settings.node.advertise_routes;
+ const rows = published.map(target => {
+  const row = routes.get(target);
+  const changed = !p.cfg.value.node.advertise_routes.includes(target);
+  const known = !changed && row?.state === 'detected' && row.via;
+  const label = changed ? _('待预览') : known ? egressText(row) : warning(row || {}) || _('出口未验证');
+  return E('div', { 'class': 'tsg-route' }, [
+   E('span', { 'class': 'tsg-address' }, [target]),
+   E('span', { 'class': known ? 'tsg-route-via' : changed ? 'tsg-help' : 'tsg-alert' },
+    [label, ...(!changed && !known && row?.message ? [note(row.message)] : [])])
+  ]);
+ });
+ dom.content(list, rows.length ? rows : [note(_('尚未配置发布网段，可在「路由与高级设置」中添加。'))]);
+}
+
+function egressPreview(plan, draft) {
+ const items = [];
+ const address = text => {
+  const [ip, bits] = String(text || '').split('/');
+  const single = ip.includes(':') ? '128' : '32';
+  return aliases.address(ip) + (bits && bits !== single ? '/' + bits : '');
+ };
+ const normalized = plan.config?.access?.inbound_rules;
+ for (const [i, rule] of (draft.access?.inbound_rules || []).entries()) {
+  const row = plan.inbound?.rules?.[i];
+  if (rule.via !== ':auto') {
+   if (row && warning(row)) items.push(E('li', { 'class': 'tsg-alert' }, [
+    origin(row.source), ' → ', row.target, ' · ', warning(row)
+   ]));
+   continue;
+  }
+  // Display only the server's planned interface, never a client-side guess
+  // based on a published subnet or an older runtime report.
+  const resolved = normalized?.[i] || row;
+  if (!resolved?.via || resolved.via.startsWith('@') || resolved.via === ':auto' ||
+      address(rule.source) !== address(resolved.source) || address(rule.target) !== address(resolved.target) ||
+      typeof plan.egress_token !== 'string' || !plan.egress_token.trim())
+   throw new Error(_('反向规则 ') + (i + 1) + _('：未能确认自动出口，请重新预览或手动选择接口。'));
+  const via = row?.via === resolved.via ? egressText(row) : resolved.via;
+  items.push(E('li', {}, [
+   origin(rule.source), ' → ', rule.target, ' · ', _('自动识别，将保存为接口 '), E('strong', {}, [via])
+  ]));
+ }
+ return items.length ? E('div', { 'class': 'tsg-egress-preview' }, [
+  E('strong', {}, [_('反向授权出口')]), E('ul', { 'class': 'tsg-summary' }, items)
+ ]) : null;
 }
 
 // Only individual addresses can have a device name. A name never replaces the
@@ -55,7 +145,8 @@ function checkList(p, key, label, choices) {
 
 function grants(p, interfaces, zones) {
  const rules = p.settings.access.inbound_rules;
- let names = aliases.inventory(p), refreshRows = [];
+ let names = aliases.inventory(p), refreshRows = [], showChecks = [], routeSignature;
+ const routes = E('div', { 'class': 'tsg-routes' });
  const originalSnat = new Map(rules.map(r => [r, !!r.snat]));
  const container = E('div', { 'class': 'tsg-grants' }), openRows = new Set(), openGroups = new Set();
  const dests = E('datalist', { id: 'tsg-inbound-targets' });
@@ -71,7 +162,7 @@ function grants(p, interfaces, zones) {
   updateSources(); p.updateInboundTargets();
   refreshRows.forEach(refresh => refresh());
  };
- const exits = [['', _('选择出口')]].concat(interfaces, zones.map(z => ['@' + z.name, scope('@' + z.name)]));
+ const exits = [[':auto', scope(':auto')]].concat(interfaces, zones.map(z => ['@' + z.name, scope('@' + z.name)]));
  const valid = el => !locked(p) && p.settings.access.inbound_rules === rules && el.disabled !== true;
  function row(i) {
   const rule = rules[i], key = 'grant.' + i + '.', id = 'tsg-grant-' + i + '-';
@@ -84,7 +175,7 @@ function grants(p, interfaces, zones) {
     input.appendChild(E('option', { value, selected: '' }, [value + _('（已失效）')]));
    const change = () => {
     if (!valid(input) || p.fields[key + k] !== input || rule[k] === input.value.trim()) return;
-    rule[k] = input.value.trim(); refresh(); updateCounts(); p.draftChanged();
+    rule[k] = input.value.trim(); refresh(); p.draftChanged();
    };
    input.addEventListener('change', change); input.addEventListener('input', change);
    return E('div', {}, [E('label', { for: id + k }, [label]), register(p, key + k, input)]);
@@ -118,11 +209,10 @@ function grants(p, interfaces, zones) {
    if (!valid(snat) || p.fields[key + 'snat'] !== snat || !!rule.snat === snat.checked) return;
    rule.snat = snat.checked; refresh(); p.draftChanged();
    help.hidden = editor.hidden && rule.snat === !!originalSnat.get(rule);
-   updateCounts();
   });
   const remove = register(p, key + 'remove', action(_('移除授权'), () => {
    if (!valid(remove) || p.fields[key + 'remove'] !== remove) return;
-   openRows.delete(rule); rules.splice(i, 1); p.draftChanged(); draw();
+   openRows.delete(rule); rules.splice(i, 1); draw(); p.draftChanged();
   }, 'tsg-danger'));
   const editor = E('div', { id: id + 'editor', 'class': 'tsg-rule-editor' }, [
    field('source', _('Tailnet 来源'), _('节点地址、网段或 *')),
@@ -131,22 +221,47 @@ function grants(p, interfaces, zones) {
   ]);
   editor.hidden = !openRows.has(rule);
   help.hidden = editor.hidden && !!rule.snat === !!originalSnat.get(rule);
+  const message = E('span');
+  const fix = register(p, key + 'fix', action(_('改用自动识别'), () => {
+   if (!valid(fix) || fix.hidden || p.fields[key + 'fix'] !== fix) return;
+   // Request a fresh route in the authenticated preview. Never copy a
+   // periodically sampled interface into an authorization.
+   rule.via = ':auto'; p.fields[key + 'via'].value = rule.via;
+   refresh(); p.draftChanged();
+   (editor.hidden ? toggle : p.fields[key + 'via']).focus();
+  }));
+  fix.setAttribute('id', id + 'fix');
+  const detail = E('div', { id: id + 'egress', 'class': 'tsg-egress' }, [message, fix]);
+  showChecks[i] = row => {
+   const issue = row.state === 'mismatch' && row.message ? _('出口不匹配') : warning(row);
+   const pending = rule.via === ':auto' ? _('查看变更时识别出口，确认后保存为固定接口。') :
+    row.state === 'draft' ? _('请在变更预览中核对出口。') : '';
+   const text = issue ? [issue, row.message].filter(Boolean).join(' · ') : pending;
+   if (message.textContent !== text) message.textContent = text;
+   message.setAttribute('class', issue ? 'tsg-alert' : 'tsg-help');
+   detail.hidden = !text;
+   fix.hidden = !p.writable || row.state !== 'mismatch' || !row.via;
+  };
   refreshRows.push(refresh);
   refresh();
   return E('div', { 'class': 'tsg-grant', 'data-index': i }, [
    E('div', { 'class': 'tsg-flow' }, [path, E('div', { 'class': 'tsg-actions' }, [
     E('label', { 'class': 'tsg-choice', for: id + 'snat' }, [snat, 'SNAT']), toggle
-   ])]), editor, help
+   ])]), detail, editor, help
   ]);
  }
  let counts = [];
  const total = note('');
- function updateCounts() {
+ p.updateEgress = () => {
+  const signature = JSON.stringify([p.settings.node.advertise_routes, report(p).routes]);
+  if (signature !== routeSignature) { routeList(p, routes); routeSignature = signature; }
+  const results = checks(p, p.settings);
+  results.forEach((row, i) => showChecks[i](row));
   const devices = rules.filter(r => host(r.source) && host(r.target)).length;
   const networks = rules.filter(r => r.target && !host(r.target)).length;
   total.textContent = devices + _(' 条设备规则 · ') + (networks === rules.length - devices ?
    networks + _(' 条网段规则') : (rules.length - devices) + _(' 条其他规则'));
-  for (const { ids, badge, title, via, key } of counts) {
+  for (const { ids, badge, title, via, key, alert } of counts) {
    const first = rules[ids[0]];
    const editing = ids.some(i => JSON.stringify([rules[i].source, rules[i].via]) !== key);
    title.textContent = editing ? _('正在编辑授权范围') : origin(first.source);
@@ -154,14 +269,16 @@ function grants(p, interfaces, zones) {
    const count = ids.filter(i => rules[i].snat).length;
    const networks = ids.every(i => rules[i].target && !host(rules[i].target));
    badge.textContent = ids.length + (networks ? _(' 条网段规则') : _(' 条规则')) + (count ? ' · SNAT ' + count : '');
+   alert.textContent = issues(ids.map(i => results[i]));
+   alert.hidden = !alert.textContent;
   }
- }
+ };
  // Group only for display. Resource IDs and migration previews depend on
  // preserving every row's original index in access.inbound_rules.
  function draw() {
   for (const k of Object.keys(p.fields)) if (k.startsWith('grant.')) delete p.fields[k];
   const groups = new Map(), individual = [], networks = [];
-  counts = []; refreshRows = [];
+  counts = []; refreshRows = []; showChecks = [];
   rules.forEach((r, i) => {
    if (!r.source || !r.target || !r.via || (host(r.target) && host(r.source))) individual.push(i);
    else {
@@ -173,8 +290,9 @@ function grants(p, interfaces, zones) {
   for (const [k, ids] of groups) {
    if (ids.length === 1) { networks.push(row(ids[0])); continue; }
    const badge = E('span', { 'class': 'tsg-badge' }), title = E('strong'), via = E('span');
-   const box = disclosure(E('span', { 'class': 'tsg-group-name' }, [title, via, badge]), ids.map(row), 'tsg-group');
-   counts.push({ ids, badge, title, via, key: k });
+   const alert = E('span', { 'class': 'tsg-alert' });
+   const box = disclosure(E('span', { 'class': 'tsg-group-name' }, [title, via, alert, badge]), ids.map(row), 'tsg-group');
+   counts.push({ ids, badge, title, via, alert, key: k });
    box.open = openGroups.has(k) || ids.some(i => openRows.has(rules[i]));
    box.addEventListener('toggle', () => {
     if (!container.contains(box)) return;
@@ -184,8 +302,8 @@ function grants(p, interfaces, zones) {
   }
   const add = register(p, 'grant.add', action(_('添加授权'), () => {
    if (!valid(add) || p.fields['grant.add'] !== add) return;
-   const r = { source: '', via: '', target: '', snat: false };
-   openRows.add(r); rules.push(r); p.draftChanged(); draw();
+   const r = { source: '', via: ':auto', target: '', snat: false };
+   openRows.add(r); rules.push(r); draw(); p.draftChanged();
    p.fields['grant.' + (rules.length - 1) + '.source'].focus();
   }, 'tsg-add'));
   dom.content(container, [
@@ -196,7 +314,7 @@ function grants(p, interfaces, zones) {
    rules.length ? null : note(_('尚未添加反向授权。')),
    ...(openRows.size ? [note(_('每行单独放行。来源可填节点 IP、网段或 *（所有来源），目标须在已发布的子网内。'))] : [])
   ].filter(Boolean));
-  updateCounts();
+  p.updateEgress();
  }
  p.showInboundError = i => {
   if (!rules[i]) return;
@@ -206,10 +324,17 @@ function grants(p, interfaces, zones) {
   input.focus();
  };
  draw();
- return E('div', {}, [sources, dests, container]);
+ return E('div', {}, [sources, dests, E('strong', {}, [_('发布网段与本地出口')]), routes, container]);
 }
 
 return baseclass.extend({
+ egressPreview,
+ overview: function(p) {
+  const value = p.cfg.value;
+  const count = (value.access.inbound_rules || []).length;
+  const status = value.access.subnet_access ? issues(checks(p, value)) : _('已关闭');
+  return [_('已配置 ') + count + _(' 条'), status].filter(Boolean).join(' · ');
+ },
  validate: function(value) {
   const { access, node } = value;
   if ((access.remote_enabled || access.lan_enabled) && !access.sources.length)

@@ -62,7 +62,7 @@ export function validate_inbound(rows, access, advertised, zones) {
 			if (substr(via, 0, 1) == '@') {
 				let zone = id(substr(via, 1));
 				if (zone == access.zone || (access.subnet_access && index(zones, zone) < 0)) die('无效的目标防火墙区域');
-			} else if (id(via) == 'loopback' || via == access.interface || (access.subnet_access && section('network', via)?.type != 'interface')) {
+			} else if (via != ':auto' && (id(via) == 'loopback' || via == access.interface || (access.subnet_access && section('network', via)?.type != 'interface'))) {
 				die('无效的本地出口接口');
 			}
 			if (access.subnet_access && !length(filter(advertised, (p) => within(target, p))))
