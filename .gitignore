@@ -21,6 +21,7 @@
 !/tests/fake-set.uc
 !/tests/validation.uc
 !/tests/inbound.uc
+!/tests/egress.uc
 !/tests/subnets.uc
 !/tests/atomic.uc
 !/tests/firewall.py

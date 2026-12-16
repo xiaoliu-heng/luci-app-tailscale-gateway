@@ -22,7 +22,7 @@ const context = {
  baseclass: { extend: v => v }, rpc: { declare: ({ method }) => (...args) => handlers[method](...args) },
  ui: { createHandlerFn: (_, fn) => fn, showModal() {}, hideModal() {} },
  dom: { content: (node, content) => { node.children = Array.isArray(content) ? content : [content]; } },
- E, Node: Element, _: s => s, L: {}, sessionStorage: { setItem() {}, removeItem() {} },
+ E, Node: Element, _: s => s, L: { url: s => s }, URL, sessionStorage: { setItem() {}, removeItem() {} },
  setTimeout, Date, console
 };
 function loadModule(name) {
@@ -65,9 +65,140 @@ function grouped() {
  return cfg;
 }
 const plan = ok({ diffs: [{resource:'network.example',before:null,after:{}}], impacts: [], warnings: [], adopt: false });
+function report(value) {
+ const route = {via:'lab',device:'eth1.30',zone:'inside'};
+ return {
+  routes:value.node.advertise_routes.map(target=>({...route,target,state:'detected'})),
+  rules:value.access.inbound_rules.map(r=>({...route,source:r.source,target:r.target,configured:r.via,state:'match'}))
+ };
+}
+function editField(p,key,value) { const f = p.fields[key]; f.value = value; f.listeners.input(); }
+const applyButton = p => buttons(p.preview).find(b => b.children[0] === '保存并应用');
+function resolved(input, token) {
+ const config = structuredClone(input.value);
+ for (const r of config.access.inbound_rules) if (r.via === ':auto') {
+  r.via = 'lab';
+  for (const key of ['source','target'])
+   if (r[key] !== '*' && !r[key].includes('/')) r[key] += r[key].includes(':') ? '/128' : '/32';
+ }
+ return ok({...plan.data,config,inbound:report(config),egress_token:token});
+}
 let count = 0;
 async function test(name, fn) { await fn(); console.log('PASS ' + name); count++; }
 (async () => {
+ await test('new grants use automatic egress and only confirmed apply carries the plan token', async () => {
+  const p = page('access',policy()), calls=[];
+  p.fields['grant.add'].click();
+  const select = p.fields['grant.1.via'];
+  assert.equal(p.settings.access.inbound_rules[1].via,':auto');
+  assert.deepEqual(Array.from(select.children, option=>option.value),[':auto','office','lab','@inside','@wan']);
+  assert.equal(select.children[0].children[0],'自动识别');
+  editField(p,'grant.1.source','100.96.0.8'); editField(p,'grant.1.target','192.0.2.11');
+  handlers.plan=async input=>{calls.push(input);return resolved(input,'token-'+calls.length);};
+  let saved; p.startJob=(method,input)=>{assert.equal(method,'apply'); saved=input;};
+  await p.previewChanges();
+  const section = nodes(p.preview,x=>x.class==='tsg-egress-preview')[0];
+  assert.match(JSON.stringify(section),/192.0.2.11.*自动识别.*lab.*eth1.30/);
+  assert.doesNotMatch(JSON.stringify(p.preview),/token-1|:auto/);
+  assert.equal(saved,undefined); assert.equal(calls[0].egress_token,undefined);
+  const old=applyButton(p);
+  await p.previewChanges('manual'); const latest=applyButton(p);
+  await old.click(); assert.equal(saved,undefined); assert.equal(applyButton(p),latest);
+  await latest.click();
+  assert.equal(saved.egress_token,'token-2'); assert.equal(saved.replace_snat,'manual');
+  assert.equal(calls[1].egress_token,undefined);
+  assert.equal(saved.value.access.inbound_rules[1].via,':auto');
+  assert.equal(p.settings.access.inbound_rules[1].via,':auto');
+ });
+ await test('automatic preview accepts equivalent compressed IPv6 host and prefix forms', async () => {
+  const p=page('access',policy());
+  editField(p,'grant.0.via',':auto');
+  editField(p,'grant.0.source','fd7a:115c:a1e0:0:0:0:0:7');
+  editField(p,'grant.0.target','2001:db8:0:0::/64');
+  handlers.plan=async input=>{
+   const result=resolved(input,'ipv6');
+   Object.assign(result.data.config.access.inbound_rules[0],{source:'fd7a:115c:a1e0::7/128',target:'2001:db8::/64'});
+   result.data.inbound=report(result.data.config);
+   return result;
+  };
+  await p.previewChanges(); assert.ok(applyButton(p)); assert.match(JSON.stringify(p.preview),/自动识别.*eth1.30/);
+ });
+ await test('manual choices stay explicit and cannot inherit a stale automatic token', async () => {
+  const p=page('access',policy());
+  editField(p,'grant.0.via',':auto'); handlers.plan=async input=>resolved(input,'old-token');
+  let saved; p.startJob=(_,input)=>{saved=input;};
+  await p.previewChanges(); const old=applyButton(p);
+  editField(p,'grant.0.via','@inside');
+  assert.equal(p.preview.children.length,0); await old.click(); assert.equal(saved,undefined);
+  await p.previewChanges();await applyButton(p).click();
+  assert.equal(saved.egress_token,undefined); assert.equal(saved.value.access.inbound_rules[0].via,'@inside');
+ });
+ await test('missing token or mismatched automatic result cannot present a confirmation', async () => {
+  const p=page('access',policy()); editField(p,'grant.0.via',':auto');
+  for(const token of [undefined,'wrong-target']) {
+   handlers.plan=async input=>{
+    const result=resolved(input,token);
+    if(token) result.data.config.access.inbound_rules[0].target='192.0.2.121/32';
+    return result;
+   };
+   await p.previewChanges(); assert.equal(applyButton(p),undefined);
+   assert.match(JSON.stringify(p.preview),/未能确认自动出口/);
+  }
+ });
+ await test('collapsed rules report mismatches and uncertainty without silently changing saved scope', async () => {
+  const cfg=grouped(), p=page('access',cfg), before=structuredClone(cfg.value);
+  const reportData=p.state.inbound=report(cfg.value);
+  reportData.rules[0].state='unknown'; reportData.rules[1].state='ambiguous'; reportData.rules[2].state='mismatch';
+  reportData.rules[2].message='已改走另一个设备';
+  p.updateEgress();
+  const group=nodes(p.form,x=>x.tag==='details'&&x.class.includes('tsg-group'))[0];
+  const alert=nodes(group.children[0],x=>x.class==='tsg-alert')[0];
+  assert.equal(group.open,false); assert.match(alert.textContent,/1 条出口不匹配.*2 条出口未验证/);
+  assert.match(JSON.stringify(group),/已改走另一个设备/);
+  assert.deepEqual(p.settings,before); assert.equal(p.dirty,false);
+  assert.equal(p.fields['grant.1.fix'].hidden,true);
+  p.fields['grant.2.fix'].click();
+  const expected=structuredClone(before);expected.access.inbound_rules[2].via=':auto';
+  assert.deepEqual(p.settings,expected); assert.deepEqual(p.cfg.value,before);assert.equal(p.dirty,true);
+  assert.equal(p.fields['grant.2.via'].value,':auto'); assert.equal(p.fields['grant.2.fix'].hidden,true);
+  assert.doesNotMatch(alert.textContent,/不匹配/);
+  assert.equal(p.preview.children.length,0);
+ });
+ await test('route checks refresh in place, survive row removal, and do not label changed drafts', async () => {
+  const cfg=grouped(), p=page('access',cfg); p.runtime=E('div');
+  p.state.checked_at=Date.now()/1000;
+  const observation=p.state.inbound=report(cfg.value);
+  observation.rules[3].state='mismatch'; observation.rules.reverse();
+  const target=p.fields['grant.3.target']; target.focus(); p.renderRuntime();
+  assert.equal(p.fields['grant.3.target'],target); assert.equal(target.focused,true);
+  assert.equal(p.fields['grant.3.fix'].hidden,false);
+  p.fields['grant.0.remove'].click(); assert.equal(p.fields['grant.2.fix'].hidden,false);
+  editField(p,'grant.2.target','192.0.2.10'); p.renderRuntime();
+  assert.equal(p.fields['grant.2.fix'].hidden,true);
+  const routes=nodes(p.form,x=>x.class==='tsg-routes')[0];
+  assert.match(JSON.stringify(routes),/192.0.2.0.*lab.*eth1.30.*inside/);
+  editField(p,'node.advertise_routes','198.51.100.0/24');
+  assert.match(JSON.stringify(routes),/198.51.100.0.*待预览/);assert.doesNotMatch(JSON.stringify(routes),/eth1.30/);
+ });
+ await test('read-only, pending writes, and stale reports cannot correct a rule', async () => {
+  for(const writable of [false,true]) {
+   const cfg=policy(), p=page('access',cfg,writable);
+   p.state.inbound=report(cfg.value); p.state.inbound.rules[0].state='mismatch';
+   p.updateEgress();const fix=p.fields['grant.0.fix'];
+   if (writable) p.setConfigBusy(true);
+   assert.ok(fix.disabled);fix.click();assert.deepEqual(p.settings,cfg.value);
+   p.setConfigBusy(false);p.state.checked_at=Date.now()/1000-100;p.updateEgress();
+   assert.equal(fix.hidden,true);fix.click();assert.deepEqual(p.settings,cfg.value);
+   assert.match(JSON.stringify(p.form),/出口未验证/);
+  }
+ });
+ await test('overview distinguishes configured, disabled and unverified rules', async () => {
+  const cfg=grouped(), p=page('overview',cfg);p.runtime=E('div');
+  p.state.inbound=report(cfg.value);p.state.inbound.rules[0].state='mismatch';p.state.inbound.rules[1].state='unknown';
+  p.renderRuntime();assert.match(JSON.stringify(p.runtime),/已配置 6 条.*1 条出口不匹配.*1 条出口未验证/);
+  p.cfg.value.access.subnet_access=false;p.renderRuntime();
+  assert.match(JSON.stringify(p.runtime),/已配置 6 条.*已关闭/);assert.doesNotMatch(JSON.stringify(p.runtime),/出口不匹配/);
+ });
  await test('six grants group visually, preserve RPC order, and keep SNAT changes across directions', async () => {
   const cfg = grouped(), p = page('access', cfg);
   const order = nodes(p.form, x => x.class === 'tsg-grant').map(x => x.attrs['data-index']);
@@ -118,6 +249,14 @@ async function test(name, fn) { await fn(); console.log('PASS ' + name); count++
   p.fields['grant.0.remove'].click(); assert.equal(p.previewButton.disabled,true);
   p.fields['access.subnet_access'].checked = false; p.fields['access.subnet_access'].listeners.change();
   assert.equal(p.previewButton.disabled,false);
+ });
+ await test('a routing error with a target address opens the responsible folded rule', async () => {
+  const p = page('access',grouped());
+  p.selectDirection('outbound');
+  handlers.plan = async () => ({ok:false,error:'反向规则 3（192.0.2.64/27） 无法自动识别出口：存在多个候选'});
+  await p.previewChanges();
+  assert.equal(p.direction,'inbound'); assert.equal(p.fields['grant.2.source'].focused,true);
+  assert.equal(nodes(p.form,x => x.class?.includes('tsg-group') && x.tag === 'details')[0].open,true);
  });
  await test('a server error points to the original index inside a collapsed group', async () => {
   const p = page('access',grouped());

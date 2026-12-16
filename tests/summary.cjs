@@ -34,6 +34,20 @@ check('moving a row and toggling SNAT is a single change', () => {
 check('pure reordering does not claim any grants were revoked', () => {
  assert.match(preview(access([wide,host]), access([host,wide]))[0], /调整反向规则顺序/);
 });
+check('a single egress correction keeps the same grant and SNAT setting', () => {
+ const lines = preview(access([host,wide]), access([wide,{...host,via:'office'}]));
+ assert.equal(lines.length, 1);
+ assert.match(lines[0], /100\.96\.0\.7 → 192\.0\.2\.10 · 出口 lab → office · SNAT 保持开启/);
+ assert.doesNotMatch(lines[0], /移除|新增/);
+ assert.match(preview(access([wide]), access([{...wide,via:'lan'}]))[0], /出口 整个区域 outside → lan · SNAT 保持关闭/);
+});
+check('multiple simultaneous removals and additions are not paired arbitrarily', () => {
+ const exits = (...names) => access(names.map(via => ({...host,via})));
+ const lines = preview(exits('a','b'), exits('c','d'));
+ assert.equal(lines.length,4);
+ assert.equal(lines.filter(line => line.includes('移除授权')).length,2);
+ assert.equal(lines.filter(line => line.includes('新增授权')).length,2);
+});
 check('duplicate scopes are counted individually', () => {
  const lines = preview(access([off,host]), access([host,host]));
  assert.equal(lines.length, 1);

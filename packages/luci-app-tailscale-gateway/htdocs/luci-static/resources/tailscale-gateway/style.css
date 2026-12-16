@@ -79,6 +79,15 @@
 .tsg-app input.tsg-toggle[type=checkbox]:checked::before { left: 1.17rem; }
 .tsg-app input.tsg-toggle[type=checkbox]:disabled { opacity: .55; cursor: default; }
 .tsg-app .tsg-grant-head { border-top: 1px solid var(--tsg-line); }
+.tsg-app .tsg-routes { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(21rem,100%),1fr)); gap: .45rem; margin: .55rem 0 .9rem; }
+.tsg-app .tsg-route { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .75rem; padding: .5rem .7rem; background: var(--tsg-tint); border-radius: .5rem; }
+.tsg-app .tsg-route .tsg-address { font-weight: 600; }
+.tsg-app .tsg-route-via { font-size: .92em; color: var(--tsg-muted); }
+.tsg-app .tsg-egress { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin-top: .6rem; }
+.tsg-app .tsg-egress .cbi-button { margin-left: auto; }
+.tsg-app .tsg-alert, .tsg-app .tsg-group-name > .tsg-alert, .tsg-app .tsg-summary li.tsg-alert { color: var(--tsg-danger); font-weight: 500; }
+.tsg-app .tsg-egress-preview { margin: .8rem 0; padding: .8rem 1rem; border-left: 3px solid var(--tsg-accent); background: var(--tsg-tint); }
+.tsg-app .tsg-egress-preview ul { margin-bottom: 0; }
 .tsg-app .tsg-grant { padding: 1rem 0; }
 .tsg-app .tsg-grant + .tsg-grant, .tsg-app .tsg-group .tsg-grant { border-top: 1px solid var(--tsg-line); }
 .tsg-app .tsg-path { display: grid; grid-template-columns: minmax(0, 1fr) minmax(3.5rem, 18%) minmax(0, 1fr); flex: 1; align-items: center; gap: .85rem; min-width: 0; }

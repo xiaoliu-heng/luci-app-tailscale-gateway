@@ -21,7 +21,7 @@ const labels = {
 };
 const modes = { sync: _('自动同步'), paused: _('暂停并保留规则'), off: _('关闭并清理托管规则') };
 const address = ip => String(ip).replace(String(ip).includes(':') ? /\/128$/ : /\/32$/, '');
-const scope = via => via.startsWith('@') ? _('整个区域 ') + via.slice(1) : via;
+const scope = via => via === ':auto' ? _('自动识别') : via.startsWith('@') ? _('整个区域 ') + via.slice(1) : via;
 const flag = enabled => enabled ? _('开启') : _('关闭');
 
 function setting(label, key, before, after) {
@@ -63,16 +63,32 @@ function inbound(before, after) {
  }
  const prefix = after.subnet_access === false ? _('未启用 · ') : '';
  const size = lines.length;
+ const moves = new Map();
  for (const { rule, removed, added } of groups.values()) {
   const source = rule.source === '*' ? _('全部来源（*）') : address(rule.source);
-  const label = prefix + source + ' → ' + address(rule.target) + ' · ' + scope(rule.via) + ' · ';
+  const pair = prefix + source + ' → ' + address(rule.target) + ' · ';
+  const label = pair + scope(rule.via) + ' · ';
   while (removed.length && added.length) {
    const enabled = added.pop();
    const impact = enabled ? _('，目标将看到网关地址') : _('，请确认回程路由');
    lines.push(label + 'SNAT ' + flag(removed.pop()) + ' → ' + flag(enabled) + (prefix ? '' : impact));
   }
-  for (const snat of removed) lines.push(label + (snat ? _('移除授权及配套 SNAT') : _('移除授权')));
-  for (const snat of added) lines.push(label + _('新增授权，SNAT ') + flag(snat));
+  for (const snat of removed.concat(added)) {
+   const key = pair + Number(snat);
+   if (!moves.has(key)) moves.set(key, { pair, snat, from: [], to: [] });
+   const change = moves.get(key);
+   (removed.length ? change.from : change.to).push(scope(rule.via));
+  }
+ }
+ // Only pair a unique move. Multiple exits for the same endpoints could
+ // otherwise be assigned an arbitrary before → after mapping.
+ for (const { pair, snat, from, to } of moves.values()) {
+  if (from.length === 1 && to.length === 1) {
+   lines.push(pair + _('出口 ') + from[0] + ' → ' + to[0] + _(' · SNAT 保持') + flag(snat));
+   continue;
+  }
+  for (const via of from) lines.push(pair + via + ' · ' + (snat ? _('移除授权及配套 SNAT') : _('移除授权')));
+  for (const via of to) lines.push(pair + via + ' · ' + _('新增授权，SNAT ') + flag(snat));
  }
  if (lines.length === size) lines.push(_('调整反向规则顺序，授权范围和 SNAT 设置保留'));
  return lines;

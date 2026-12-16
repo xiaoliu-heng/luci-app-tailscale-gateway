@@ -1,7 +1,8 @@
+import { inspect_inbound } from './egress.uc';
 import * as fs from 'fs';
 import { legacy_inbound, parse_inbound } from './inbound.uc';
 import { discover_subnets, known_subnets } from './subnets.uc';
-import { ROOT, RUN, STATE, run, command_json, read_json, save_json, sections, section, array, config_cursor, revision, cidr, overlaps } from './common.uc';
+import { ROOT, RUN, STATE, run, command_json, read_json, save_json, sections, section, array, config_cursor, revision, cidr } from './common.uc';
 
 export function native_preferences(p) {
 	return {
@@ -114,12 +115,6 @@ export function collect() {
 	if (cfg.managed && !manifest.resources) push(warnings, '托管资源记录丢失；网关工作进程不会启动，请恢复备份后再应用。');
 	if (!status) push(warnings, '无法读取 Tailscale 状态；显示未知状态，请检查守护进程。');
 	if (cfg.native.exit_node) push(warnings, '正在使用另一个 Exit Node；首版不接管这种路由模式。');
-	for (let route in cfg.value.node.advertise_routes) {
-		let found = false;
-		for (let net in network?.interface || []) for (let addr in net['ipv4-address'] || [])
-			if (overlaps(route, addr.address + '/' + addr.mask)) found = true;
-		if (!found) push(warnings, '发布网段 ' + route + ' 未匹配当前直连 IPv4 网络，请核对用途。');
-	}
 	let drift = [];
 	for (let r in manifest.resources || []) {
 		let live = section(r.package, r.name);
@@ -153,6 +148,9 @@ export function collect() {
 	snap.routes_ok = snap.tail_routes != null && snap.main_routes != null;
 	snap.main_routes ??= [];
 	snap.tail_routes ??= [];
+	snap.inbound = inspect_inbound(cfg.value, cfg, snap, warnings);
+	for (let route in snap.inbound.routes) if (route.state != 'detected')
+		push(warnings, '发布网段 ' + route.target + '：' + route.message);
 	let subnets = read_json(RUN + '/subnets.json', {});
 	try { snap.subnets = { ...subnets, enabled: cfg.managed && cfg.value.access.remote_enabled, ...discover_subnets(cfg.value, snap, known_subnets()), applied: subnets.active || [] }; }
 	catch (e) { snap.subnets = { ...subnets, state: 'error', error: e.message, rows: [] }; }

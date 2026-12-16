@@ -57,6 +57,7 @@ with tarfile.open(fileobj=buf,mode='w') as t:
 subprocess.run(['ssh',host,'rm -rf /tmp/tsg-dev/fixture && tar -xf - -C /tmp/tsg-dev && mkdir -p /tmp/tsg-dev/fixture/tmp/.uci /tmp/tsg-dev/fixture/var/run/tailscale-gateway /tmp/tsg-dev/fixture/etc/tailscale-gateway'],input=buf.getvalue(),check=True)
 subprocess.run(['ssh', host, 'cd /tmp/tsg-dev && rm -rf aliases-fixture && cp -a fixture aliases-fixture && TSG_ROOT=/tmp/tsg-dev/aliases-fixture ucode /tmp/tsg-dev/tests/aliases.uc'], check=True)
 subprocess.run(['ssh', host, 'cd /tmp/tsg-dev && rm -rf inbound-fixture && cp -a fixture inbound-fixture && TSG_ROOT=/tmp/tsg-dev/inbound-fixture ucode /tmp/tsg-dev/tests/inbound.uc'], check=True)
+subprocess.run(['ssh', host, 'cd /tmp/tsg-dev && rm -rf egress-fixture && cp -a fixture egress-fixture && TSG_ROOT=/tmp/tsg-dev/egress-fixture ucode /tmp/tsg-dev/tests/egress.uc'], check=True)
 r=subprocess.run(['ssh',host,'TSG_ROOT=/tmp/tsg-dev/fixture ucode /tmp/tsg-dev/tests/validation.uc'],capture_output=True,text=True)
 print(r.stdout);print(r.stderr,end='')
 if r.returncode: sys.exit(r.returncode)

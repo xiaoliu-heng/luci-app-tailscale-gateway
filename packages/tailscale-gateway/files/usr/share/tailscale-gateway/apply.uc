@@ -120,6 +120,8 @@ export function recover() {
 export function apply_config(input, jobid, release) {
 	collect();
 	let plan = release ? release_plan(input) : make_plan(input), before = configuration(), cfg = plan.config;
+	if (!release && plan.egress_token && input.egress_token !== plan.egress_token)
+		die('自动识别的出口未确认或已改变，请重新预览后再应用。');
 	if (fs.access(STATE + '/pending.json')) die('上一次应用尚未完成回滚，请先处理诊断中的恢复记录。');
 	let work = fs.mkdtemp(RUN + '/apply.XXXXXX');
 	checked(['/bin/mkdir', '-p', work + '/config', work + '/save', STATE + '/transactions', STATE + '/dns']);
