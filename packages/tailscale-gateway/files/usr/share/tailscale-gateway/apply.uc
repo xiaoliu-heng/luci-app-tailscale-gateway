@@ -122,6 +122,8 @@ export function apply_config(input, jobid, release) {
 	let plan = release ? release_plan(input) : make_plan(input), before = configuration(), cfg = plan.config;
 	if (!release && plan.egress_token && input.egress_token !== plan.egress_token)
 		die('自动识别的出口未确认或已改变，请重新预览后再应用。');
+	if (!release && (plan.site_token || input.site_token) && input.site_token !== plan.site_token)
+		die('Site-to-Site 来源设备未确认或已改变，请重新预览后再应用。');
 	if (fs.access(STATE + '/pending.json')) die('上一次应用尚未完成回滚，请先处理诊断中的恢复记录。');
 	let work = fs.mkdtemp(RUN + '/apply.XXXXXX');
 	checked(['/bin/mkdir', '-p', work + '/config', work + '/save', STATE + '/transactions', STATE + '/dns']);
@@ -172,13 +174,13 @@ export function apply_config(input, jobid, release) {
 			advertise_exit: cfg.node.advertise_exit, advertise_routes: cfg.node.advertise_routes, netfilter: 0,
 			accept_dns: cfg.dns.mode == 'sync' ? false : before.native.accept_dns };
 		if (release) for (let k in ['hostname', 'accept_routes', 'advertise_exit', 'advertise_routes', 'netfilter', 'accept_dns']) nativeTarget[k] = plan.native_target[k];
-		let guard = !release && cfg.access.remote_enabled ? subnet_guard(cfg.access.device) : null;
+		let guard = !release && cfg.access.remote_enabled ? subnet_guard(cfg.access.device, cfg.access.site_pairs, plan.site_devices) : null;
 		remember(GUARD, guard);
 		// Seed the persistent protection before accepting native routes. Keep
 		// runtime discoveries out of the configuration revision and rollback.
 		let history = guard ? discover_subnets(cfg, read_json(RUN + '/snapshot.json', {}), known_subnets()).known : [];
 		remember(KNOWN, guard ? (length(history) ? join('\n', history) + '\n' : '') : null);
-		let manifest = { schema: 1, subnet_guard: guard, resources: plan.resources, updated_at: time(),
+		let manifest = { schema: 1, subnet_guard: guard, site_devices: plan.site_devices, resources: plan.resources, updated_at: time(),
 			native_original: plan.previous.native_original || before.native, native_current: nativeTarget,
 			autostart_original: plan.previous.autostart_original ?? before.value.node.autostart,
 			legacy: plan.previous.legacy || tx.legacy, dns_original: plan.previous.dns_original || tx.dns_before };

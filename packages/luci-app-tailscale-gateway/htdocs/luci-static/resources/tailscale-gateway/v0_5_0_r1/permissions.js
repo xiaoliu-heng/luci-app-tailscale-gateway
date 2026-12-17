@@ -1,7 +1,7 @@
 'use strict';
 'require baseclass';
 'require dom';
-'require tailscale-gateway.v0_4_2_r1.aliases as aliases';
+'require tailscale-gateway.v0_5_0_r1.aliases as aliases';
 
 function note(message) { return E('div', { 'class': 'tsg-caption' }, [message]); }
 function disclosure(title, body, extra) {
@@ -141,6 +141,95 @@ function checkList(p, key, label, choices) {
  return E('div', { 'class': 'tsg-option', role: 'group', 'aria-label': label }, [
   E('strong', {}, [label]), E('div', { 'class': 'tsg-choices' }, items.length ? items : [note(_('没有可选的接口'))])
  ]);
+}
+
+// Store explicit pairs. Selecting two LANs and two remote sites must never
+// imply permission to preserve the source across all four combinations.
+function sitePairs(p) {
+ const { access, node } = p.settings;
+ const pairs = access.site_pairs, saved = p.cfg.value.access.site_pairs;
+ const badge = E('span', { 'class': 'tsg-badge' }), rows = E('div'), hint = note('');
+ const select = key => register(p, 'site.' + key, E('select', { id: 'tsg-site-' + key }));
+ const local = select('local'), remote = select('remote');
+ const add = register(p, 'site.add', action(_('添加配对'), () => {
+  if (locked(p) || p.fields['site.add'] !== add) return;
+  p.updateSitePairs();
+  if (add.disabled) return;
+  pairs.push(local.value + ' ' + remote.value);
+  p.draftChanged();
+  local.focus();
+ }, 'tsg-add'));
+ const field = (input, title) => E('div', {}, [E('label', { for: input.id }, [title]), input]);
+ const box = disclosure(E('span', { 'class': 'tsg-group-name' }, [
+  E('strong', {}, [_('Site-to-Site · 保留真实 IP')]), badge
+ ]), [
+  note(_('从本地发往配对远端网段的新连接将保留来源 IPv4 地址。访问其他远端子网和 Tailnet 节点仍使用 SNAT。')),
+  rows,
+  E('div', { 'class': 'tsg-rule-editor tsg-site-editor' }, [
+   field(local, _('本地发布网段')), field(remote, _('远端目标网段')), add
+  ]),
+  hint,
+  note(_('双向互访时，请在对端反向添加配对。在 Tailscale 控制台批准两端的路由，并检查 ACL、回程路由和反向授权。'))
+ ]);
+ p.showSiteError = () => {
+  p.selectDirection('outbound');
+  box.open = true;
+ };
+ const fill = (el, options, prompt) => {
+  const selected = el.value;
+  dom.content(el, [E('option', { value: '' }, [prompt])].concat(
+   Array.from(options, ([value, label]) => E('option', { value }, [label]))));
+  el.value = options.has(selected) ? selected : '';
+ };
+ let previous;
+ p.updateSitePairs = () => {
+  const state = p.state || {}, sub = state.subnets || {}, now = Date.now() / 1000;
+  const current = !p.reportUnavailable && now - (state.checked_at || 0) <= 90;
+  const localOptions = new Map(), remoteOptions = new Map();
+  for (const name of access.sources) for (const cidr of state.source_networks?.[name] || [])
+   if (node.advertise_routes.includes(cidr)) localOptions.set(cidr, cidr + ' · ' + name);
+  if (current && sub.state === 'ok' && now - (sub.checked_at || 0) <= (sub.poll_seconds || 300) * 2 + 30)
+   for (const r of sub.rows || []) if (r.state === 'ready' && sub.applied?.includes(r.cidr))
+    remoteOptions.set(r.cidr, [r.cidr, ...(r.peers || [])].join(' · '));
+  const enabled = access.remote_enabled && node.accept_routes;
+  const signature = JSON.stringify([pairs, enabled, current, state.site_issues, [...localOptions], [...remoteOptions]]);
+  if (signature !== previous) {
+   previous = signature;
+   fill(local, localOptions, _('选择本地网段'));
+   fill(remote, remoteOptions, _('选择远端网段'));
+   for (const k of Object.keys(p.fields)) if (k.startsWith('site.remove.')) delete p.fields[k];
+   badge.textContent = pairs.length ? pairs.length + _(' 对网段') : _('未配置');
+   dom.content(rows, pairs.map((pair, i) => {
+    const [src, dst] = pair.split(' '), label = src + ' → ' + dst, key = 'site.remove.' + i;
+    const issue = !enabled ? _('远端转发已关闭') : !current ? _('状态待刷新') :
+     !localOptions.has(src) ? _('请检查来源接口和本机发布网段') :
+     !remoteOptions.has(dst) ? _('远端路由未就绪') : state.site_issues?.[src] || '';
+    const remove = register(p, key, action(_('移除'), () => {
+     if (locked(p) || p.fields[key] !== remove) return;
+     pairs.splice(i, 1); p.draftChanged();
+     (p.fields[key] || p.fields['site.remove.' + (i - 1)] || local).focus();
+    }, 'tsg-danger'));
+    remove.setAttribute('aria-label', _('移除配对 ') + label);
+    return E('div', { 'class': 'tsg-site-row' }, [
+     E('strong', { 'class': 'tsg-address' }, [label]),
+     E('span', { 'class': issue ? 'tsg-alert' : 'tsg-help' }, [issue || (saved.includes(pair) ? _('已配置') : _('待应用'))]), remove
+    ]);
+   }));
+  }
+  const reason = !enabled ? _('请先开启自动放行远端子网。') :
+   !current ? _('请等待网关刷新状态。') :
+   !localOptions.size ? _('请在「路由与高级设置」发布所选来源接口的 IPv4 网段。') :
+   !remoteOptions.size ? _('请在「远端子网状态」确认对端路由已放行。') :
+   pairs.length >= 32 ? _('最多添加 32 对网段。') : '';
+  const duplicate = pairs.includes(local.value + ' ' + remote.value);
+  hint.textContent = reason || (duplicate ? _('已添加这对网段。') : '');
+  hint.hidden = !hint.textContent;
+  local.disabled = remote.disabled = locked(p) || !!reason;
+  add.disabled = local.disabled || duplicate || !localOptions.has(local.value) || !remoteOptions.has(remote.value);
+ };
+ for (const input of [local, remote]) input.addEventListener('change', () => { if (p.fields['site.add'] === add) p.updateSitePairs(); });
+ p.updateSitePairs();
+ return box;
 }
 
 function grants(p, interfaces, zones) {
@@ -339,6 +428,8 @@ return baseclass.extend({
   const { access, node } = value;
   if ((access.remote_enabled || access.lan_enabled) && !access.sources.length)
    return _('请在「本地访问 Tailnet」至少选择一个来源接口。');
+  if (access.site_pairs?.length && (!access.remote_enabled || !node.accept_routes))
+   return _('关闭远端子网转发前，请先在「本地访问 Tailnet」移除 Site-to-Site 配对。');
   if (access.lan_enabled && !access.targets.length)
    return _('请在「访问范围与例外」填写 Tailnet 目标网段。');
   if (access.subnet_access && !access.inbound_rules.length)
@@ -361,8 +452,9 @@ return baseclass.extend({
    f('access', 'lan_enabled', _('允许访问 Tailnet 节点'), 'bool', _('使用 IPv4 转发和 SNAT，远端看到网关身份。')),
    checkList(p, 'sources', _('本地来源接口'), interfaces),
    note(_('所选接口同时用于访问 Tailnet 节点和远端子网。')),
-   f('access', 'remote_enabled', _('自动放行远端子网'), 'bool', _('同时接受远端路由，自动同步远端 IPv4 子网的转发和 SNAT。')),
+   f('access', 'remote_enabled', _('自动放行远端子网'), 'bool', _('同时接受远端路由。默认使用 SNAT，可在 Site-to-Site 中按网段保留真实 IP。')),
    f('node', 'accept_routes', _('接受远端子网路由'), 'bool', _('关闭时也会关闭自动放行。')),
+   ...(Array.isArray(p.settings.access.site_pairs) ? [sitePairs(p)] : []),
    disclosure(_('远端子网状态'), [p.remoteStatus]),
    disclosure(_('访问范围与例外'), [
     f('access', 'targets', _('Tailnet 目标网段'), 'list', _('每行一个 CIDR，须位于 100.64.0.0/10 内。')),

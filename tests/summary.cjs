@@ -77,4 +77,15 @@ check('linked routing, LAN sources and DNS settings use readable labels', () => 
  assert.match(lines, /新增 c，移除 a/);
  assert.match(lines, /DNS 同步.*关闭并清理/);
 });
+check('Site-to-Site previews use the effective pair diff once and preserve direction', () => {
+ const first='192.0.2.0/24 203.0.113.0/24', second='198.51.100.0/24 203.0.113.0/24';
+ const lines=summary.describe({diffs:[
+  {resource:'nft.tsg_remote_guard',before:[first],after:[second]},
+  {resource:'tailscale_gateway.access',before:{site_pairs:[first]},after:{site_pairs:[second]}}
+ ]});
+ assert.equal(lines.length,2);
+ assert.match(lines[0],/192.0.2.0.24 → 203.0.113.0.24.*移除配对.*SNAT/);
+ assert.match(lines[1],/198.51.100.0.24 → 203.0.113.0.24.*真实 IP.*ACL/);
+ assert.match(preview({site_pairs:[first]},{site_pairs:[],remote_enabled:false}).join(' '),/移除配对并停止转发/);
+});
 console.log(count + ' summary assertions passed');
