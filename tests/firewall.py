@@ -8,11 +8,13 @@ host = sys.argv[1] if len(sys.argv) > 1 else 'openwrt'
 prepare = r'''
 import { configuration, collect } from '/tmp/tsg-dev/root/usr/share/tailscale-gateway/state.uc';
 import { apply_config } from '/tmp/tsg-dev/root/usr/share/tailscale-gateway/apply.uc';
+import { make_plan } from '/tmp/tsg-dev/root/usr/share/tailscale-gateway/planner.uc';
 import { config_cursor } from '/tmp/tsg-dev/root/usr/share/tailscale-gateway/common.uc';
 let c = config_cursor(); c.delete('firewall', 'tsg_zone', 'device'); c.commit('firewall');
 collect(); let cfg = configuration();
 cfg.value.node.accept_routes = true; cfg.value.access.remote_enabled = true; cfg.value.access.sources = ['office'];
-cfg.value.node.advertise_routes = ['192.0.2.0/24', '2001:db8:41::/64'];
+cfg.value.node.advertise_routes = ['192.0.2.0/24', '2001:db8:41::/64', '172.16.9.0/24'];
+cfg.value.access.site_pairs = ['172.16.9.0/24 203.0.113.0/24'];
 cfg.value.node.advertise_exit = true;
 cfg.value.access.lan_enabled = true;
 cfg.value.access.subnet_access = true;
@@ -21,7 +23,9 @@ cfg.value.access.inbound_rules = [
  { source: 'fd7a:115c:a1e0::7', via: 'lab', target: '2001:db8:41::10', snat: true },
  { source: '100.96.0.8', via: '@wan', target: '192.0.2.11' }
 ];
-apply_config({ revision: cfg.revision, value: cfg.value, adopt: true }, 'cccccccccccccccccccccccc');
+let request = { revision: cfg.revision, value: cfg.value, adopt: true };
+request.site_token = make_plan(request).site_token;
+apply_config(request, 'cccccccccccccccccccccccc');
 c = config_cursor();
 c.set('firewall', 'inside', 'device', ['br-fixture', 'br-lab']);
 c.set('firewall', 'outside', 'device', ['fixture-uplink']);
@@ -44,6 +48,9 @@ assert 'tsg_remote' not in '\n'.join(line for line in r.stderr.splitlines() if '
 assert 'ip saddr 172.16.9.0/24 ip daddr @tsg_remote_active' in r.stdout, r.stdout
 assert 'include "/tmp/tsg-dev/fixture/etc/tailscale-gateway/subnet-guard.nft"' in r.stdout
 assert 'set tsg_remote_sources' in r.stdout and 'set tsg_remote_known' in r.stdout
+guard = subprocess.check_output(['ssh', host, 'cat /tmp/tsg-dev/fixture/etc/tailscale-gateway/subnet-guard.nft'], text=True)
+assert 'ip saddr 172.16.9.0/24 ip daddr 203.0.113.0/24 ip saddr @tsg_remote_sources ip daddr @tsg_remote_active counter return' in guard
+assert 'tcp option maxseg size set rt mtu' in guard and guard.index('counter return') < guard.index('counter masquerade')
 def chain(name):
     return r.stdout.split('chain ' + name + ' {', 1)[1].split('\n\t}', 1)[0]
 forward = chain('forward_tailscale')

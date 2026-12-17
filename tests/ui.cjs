@@ -51,6 +51,28 @@ function policy() {
   inbound_rules: [{source:'100.96.0.7/32', via:'lab', target:'192.0.2.10/32'}]});
  return cfg;
 }
+const officeNet = '192.0.2.0/24', remoteNet = '203.0.113.0/24', pair = officeNet + ' ' + remoteNet;
+function sites(saved = [], writable = true) {
+ const cfg = policy();
+ cfg.value.access.site_pairs = saved;
+ const p = page('access', cfg, writable);
+ const now = Date.now() / 1000;
+ p.runtime = E('div');
+ Object.assign(p.state, { checked_at:now, source_networks:{ office:[officeNet, '10.0.0.0/24'], lab:['10.1.0.0/24'] },
+  subnets:{ enabled:true, state:'ok', checked_at:now, applied:[remoteNet], rows:[
+   {cidr:remoteNet,state:'ready',peers:['peer']},
+   {cidr:'10.3.0.0/24',state:'ready',peers:['pending']},
+   {cidr:'10.4.0.0/24',state:'excluded',peers:['excluded']}
+  ] }
+ });
+ p.renderRuntime();
+ return p;
+}
+function selectSite(p,local=officeNet,remote=remoteNet) {
+ const from = p.fields['site.local'], to = p.fields['site.remote'];
+ from.value = local; from.listeners.change();
+ to.value = remote; to.listeners.change();
+}
 function edit(p, value) { const field = p.fields['node.hostname']; field.value = value; field.listeners.input(); }
 function buttons(node) { return (node.tag === 'button' ? [node] : []).concat((node.children || []).filter(x => x instanceof Element).flatMap(buttons)); }
 function nodes(node, test) {
@@ -86,6 +108,77 @@ function resolved(input, token) {
 let count = 0;
 async function test(name, fn) { await fn(); console.log('PASS ' + name); count++; }
 (async () => {
+ await test('site pairs use exact selected, advertised and ready IPv4 networks and invalidate stale previews', async () => {
+  const p=sites(), add=p.fields['site.add'];
+  const choices=key=>Array.from(p.fields['site.'+key].children,o=>o.value);
+  assert.deepEqual(choices('local'),['',officeNet]);
+  assert.deepEqual(choices('remote'),['',remoteNet]);
+  assert.equal(add.disabled,true); selectSite(p); assert.equal(add.disabled,false);
+  assert.equal(p.dirty,false);
+  p.renderRuntime(); assert.equal(p.fields['site.remote'].value,remoteNet);
+  add.click(); add.click();
+  assert.equal(add.disabled,true);
+  assert.deepEqual(p.settings.access.site_pairs,[pair]);
+  assert.deepEqual(p.cfg.value.access.site_pairs,[]);
+  assert.match(JSON.stringify(p.form),/待应用/);
+  p.selectDirection('inbound'); assert.deepEqual(p.settings.access.inbound_rules,p.cfg.value.access.inbound_rules);
+  let value;
+  handlers.plan=async input=>{value=input.value;return ok({...plan.data,diffs:[
+   {resource:'nft.tsg_remote_guard',before:[],after:[pair]}
+  ]});};
+  await p.previewChanges(); assert.deepEqual(Array.from(value.access.site_pairs),[pair]);
+  assert.match(JSON.stringify(p.preview),/Site-to-Site.*保留真实 IP/);
+  const oldApply=applyButton(p); let calls=0; p.startJob=()=>{calls++;};
+  p.fields['site.remove.0'].click(); await oldApply.click();
+  assert.equal(calls,0); assert.equal(p.dirty,false); assert.equal(p.preview.children.length,0);
+ });
+ await test('site pair removal stays explicit on route loss, source changes and disabling remote routes', async () => {
+  const p=sites([pair]), original=p.fields['site.remove.0'];
+  p.state.subnets.applied=[]; p.renderRuntime(); original.click();
+  assert.deepEqual(p.settings.access.site_pairs,[pair]); assert.equal(p.dirty,false);
+  assert.match(JSON.stringify(p.form),/远端路由未就绪/);
+  editField(p,'node.advertise_routes','10.1.0.0/24');
+  assert.match(JSON.stringify(p.form),/请检查来源接口和本机发布网段/);
+  const source=p.fields['access.sources.lab']; source.checked=true;source.listeners.change();
+  assert.deepEqual(Array.from(p.fields['site.local'].children,o=>o.value),['','10.1.0.0/24']);
+  const accept=p.fields['node.accept_routes'];accept.checked=false;accept.listeners.change();
+  assert.equal(p.previewButton.disabled,true);assert.match(p.saved.textContent,/移除 Site-to-Site/);
+  assert.deepEqual(p.settings.access.site_pairs,[pair]);p.fields['site.remove.0'].click();
+  assert.deepEqual(p.settings.access.site_pairs,[]);assert.equal(p.previewButton.disabled,false);
+ });
+ await test('site preview confirms the source device binding only on apply',async () => {
+  const p=sites(); selectSite(p);p.fields['site.add'].click();
+  let applied;
+  handlers.plan=async input=>{assert.equal(input.site_token,undefined);return ok({...plan.data,site_token:'pin'});};
+  p.startJob=(_,input)=>{applied=input;};
+  await p.previewChanges(); await applyButton(p).click();
+  assert.equal(applied.site_token,'pin');
+  p.state.site_issues={ [officeNet]:'设备已更改' };p.renderRuntime();
+  assert.match(JSON.stringify(p.form),/设备已更改/);
+ });
+ await test('site routing errors point at the responsible panel and retain the saved pair',async () => {
+  const p=sites([pair]);p.selectDirection('inbound');
+  handlers.plan=async()=>({ok:false,error:'Site-to-Site 远端路由已撤销'});
+  await p.previewChanges();
+  assert.equal(p.direction,'outbound');
+  const pairPanel=nodes(p.form,x=>x.tag==='details'&&x.open&&JSON.stringify(x).includes('Site-to-Site'));
+  assert.equal(pairPanel.length,1);assert.deepEqual(p.settings.access.site_pairs,[pair]);
+ });
+ await test('site pair editor respects read-only permissions, locks, and stale or failed status', async () => {
+  for (const writable of [false,true]) {
+   const p=sites([pair],writable);
+   if (writable) p.setConfigBusy(true);
+   assert.equal(p.fields['site.remove.0'].disabled,true);
+   p.fields['site.remove.0'].click();assert.deepEqual(p.settings.access.site_pairs,[pair]);
+   assert.equal(p.fields['site.local'].disabled,true);
+  }
+  const p=sites();selectSite(p);p.state.checked_at-=100;p.fields['site.add'].click();
+  assert.equal(p.fields['site.add'].disabled,true);assert.equal(p.dirty,false);
+  p.state.checked_at+=100;p.renderRuntime();selectSite(p);p.reportUnavailable=true;p.updateSitePairs();
+  assert.equal(p.fields['site.add'].disabled,true);
+  p.reportUnavailable=false;p.state.subnets.checked_at-=650;p.renderRuntime();
+  assert.equal(p.fields['site.local'].disabled,true);
+ });
  await test('new grants use automatic egress and only confirmed apply carries the plan token', async () => {
   const p = page('access',policy()), calls=[];
   p.fields['grant.add'].click();

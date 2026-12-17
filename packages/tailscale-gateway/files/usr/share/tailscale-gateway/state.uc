@@ -24,7 +24,7 @@ export function configuration() {
 		uplink: { enabled: false, preferred: '', preferred6: '', table: 203, interval: 10, fail_count: 3,
 			recover_count: 2, restart_on_change: true, probes: ['223.5.5.5', '119.29.29.29'],
 			probes6: ['2400:3200::1', '2606:4700:4700::1111'] },
-		access: { lan_enabled: false, remote_enabled: false, remote_exclude: [], router_access: false, subnet_access: false, interface: 'tailscale',
+		access: { lan_enabled: false, remote_enabled: false, remote_exclude: [], site_pairs: [], router_access: false, subnet_access: false, interface: 'tailscale',
 			device: 'tailscale0', zone: 'tailscale', sources: ['lan'], internet_zones: ['wan'],
 			targets: ['100.64.0.0/10'], local_routes: [], inbound_rules: [] },
 		dns: { mode: 'off', instance: '', interval: 300, retry: 5 }
@@ -148,6 +148,20 @@ export function collect() {
 	snap.routes_ok = snap.tail_routes != null && snap.main_routes != null;
 	snap.main_routes ??= [];
 	snap.tail_routes ??= [];
+	snap.source_networks = {};
+	for (let net in snap.interfaces) {
+		if (!net.up || !(net.l3_device || net.device)) continue;
+		try { snap.source_networks[net.interface] = map(net['ipv4-address'] || [], (a) => cidr(a.address + '/' + a.mask, 32)); }
+		catch (e) { snap.source_networks[net.interface] = []; }
+	}
+	snap.site_issues = {};
+	for (let local, dev in manifest.site_devices || {}) {
+		let active = filter(snap.interfaces, (net) => index(cfg.value.access.sources, net.interface) >= 0 &&
+			index(snap.source_networks[net.interface] || [], local) >= 0);
+		if (length(active) == 1 && (active[0].l3_device || active[0].device) == dev) continue;
+		snap.site_issues[local] = '请检查来源设备 ' + dev + ' 的地址及连接状态，设备变更后请重新预览。';
+		push(warnings, 'Site-to-Site ' + local + '：' + snap.site_issues[local]);
+	}
 	snap.inbound = inspect_inbound(cfg.value, cfg, snap, warnings);
 	for (let route in snap.inbound.routes) if (route.state != 'detected')
 		push(warnings, '发布网段 ' + route.target + '：' + route.message);

@@ -100,6 +100,8 @@
 .tsg-app .tsg-rule-editor { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) auto; gap: .65rem; align-items: end; margin: 1rem 0 .55rem; }
 .tsg-app .tsg-rule-editor label { display: block; font-weight: 500; margin-bottom: .4rem; }
 .tsg-app .tsg-rule-editor input, .tsg-app .tsg-rule-editor select { box-sizing: border-box; width: 100%; min-width: 0; }
+.tsg-app .tsg-site-editor { grid-template-columns: repeat(2,minmax(0,1fr)) auto; }
+.tsg-app .tsg-site-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: .35rem 1rem; margin-top: .6rem; padding: .55rem .75rem; background: var(--tsg-tint); border-radius: .5rem; }
 .tsg-app .tsg-summary li { margin-bottom: .55rem; }
 .tsg-app .tsg-impacts, .tsg-app .tsg-warnings { margin: .7rem 0; padding: .6rem .8rem .6rem 1.9rem; background: var(--tsg-tint); border-radius: .5rem; }
 .tsg-app .tsg-warnings { background: #e7aa3019; border-left: 3px solid #e7aa30; }
@@ -116,6 +118,8 @@
  .tsg-app .tsg-actions { margin-left: auto; }
  .tsg-app .tsg-rule-editor { grid-template-columns: minmax(0,1fr); }
  .tsg-app .tsg-rule-editor button { justify-self: end; }
+ .tsg-app .tsg-site-row { grid-template-columns: minmax(0,1fr) auto; }
+ .tsg-app .tsg-site-row button { grid-area: 1 / 2 / 3 / 3; }
 }
 @media (max-width: 600px) {
  .tsg-app .tsg-tabs { column-gap: .75rem; }

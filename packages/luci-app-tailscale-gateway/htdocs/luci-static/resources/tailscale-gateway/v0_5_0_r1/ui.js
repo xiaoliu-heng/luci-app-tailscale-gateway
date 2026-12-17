@@ -4,9 +4,9 @@
 'require ui';
 'require poll';
 'require dom';
-'require tailscale-gateway.v0_4_2_r1.permissions as permissions';
-'require tailscale-gateway.v0_4_2_r1.summary as summary';
-'require tailscale-gateway.v0_4_2_r1.aliases as aliases';
+'require tailscale-gateway.v0_5_0_r1.permissions as permissions';
+'require tailscale-gateway.v0_5_0_r1.summary as summary';
+'require tailscale-gateway.v0_5_0_r1.aliases as aliases';
 
 const call = (name, params) => rpc.declare({ object: 'luci.tailscale_gateway', method: name, params: params || [], expect: { '': {} }, reject: true });
 const status = call('status'), config = call('config'), plan = call('plan', ['data']), releasePlan = call('release_plan', ['data']);
@@ -109,7 +109,7 @@ return baseclass.extend({
     window.addEventListener('beforeunload', event => {
      if (this.dirty) { event.preventDefault(); event.returnValue = ''; }
     });
-    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.4.2-r1' }), this.root]);
+    return E('div', {}, [E('link', { rel: 'stylesheet', href: L.resource('tailscale-gateway/style.css') + '?v=0.5.0-r1' }), this.root]);
    },
    setNames: function(result) {
     if (!result) return;
@@ -137,12 +137,14 @@ return baseclass.extend({
     catch (e) {
      this.reportUnavailable = true;
      this.updateEgress?.();
+     this.updateSitePairs?.();
      dom.content(this.runtime, notice(_('无法刷新状态：') + e.message, true));
     }
    },
    setConfigBusy: function(active) {
     this.configBusy = active;
     Object.values(this.fields).forEach(input => { input.disabled = active || !this.writable || (this.cfg.legacy && !this.cfg.managed); });
+    this.updateSitePairs?.();
     this.updateActions();
     if (this.reloadButton) this.reloadButton.disabled = active;
    },
@@ -174,6 +176,7 @@ return baseclass.extend({
    draftChanged: function() {
     this.dirty = JSON.stringify(this.settings) !== JSON.stringify(this.cfg.value); this.draftVersion++; this.previewSequence++;
     this.updateEgress?.();
+    this.updateSitePairs?.();
     if (this.reloadButton) this.reloadButton.textContent = this.dirty ? _('放弃修改') : _('重新加载');
     this.updateActions(); dom.content(this.preview, []);
     if (!this.busy) dom.content(this.jobOutput, []);
@@ -250,7 +253,7 @@ return baseclass.extend({
      ]));
      this.logBox = E('div'); sections.push(section(_('日志'), [this.logBox]));
      sections.push(button(_('导出排障信息'), () => {
-      const data = { exported_at: new Date().toISOString(), version: '0.4.2-r1', status: this.state, configuration: this.cfg.value };
+      const data = { exported_at: new Date().toISOString(), version: '0.5.0-r1', status: this.state, configuration: this.cfg.value };
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const a = E('a', { href: url, download: 'tailscale-gateway-diagnostics.json' }); document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -292,7 +295,8 @@ return baseclass.extend({
        [_('Tailscale IPv4 出口'), up.active === 'system' ? _('系统路由') : text(up.active)],
        [_('Tailscale IPv6 出口'), up.ipv6 === 'blocked' ? _('优先 IPv6 不可用，专用表已阻断') : up.ipv6 === 'system' ? _('系统路由') : text(up.ipv6)],
        [_('本地访问 Tailnet 节点'), access.lan_enabled ? access.sources.join('、') || _('未选择来源') : _('已关闭')],
-       [_('本地访问远端子网'), access.remote_enabled ? _('已开启') : _('已关闭')]
+       [_('本地访问远端子网'), access.remote_enabled ? _('已开启') : _('已关闭')],
+       ...((access.site_pairs || []).length ? [[_('Site-to-Site 保留真实 IP'), access.site_pairs.length + _(' 对网段已配置')]] : [])
       ]));
       sections.push(fold(_('当前网络'), [this.interfaceTable()]));
       if (s.memory) sections.push(fold(_('内存保护'), [facts([
@@ -352,6 +356,7 @@ return baseclass.extend({
     }
     if (kind === 'access') {
      this.updateEgress?.();
+     this.updateSitePairs?.();
      const remote = s.subnets || {}, stale = Date.now() / 1000 - (remote.checked_at || 0) > (remote.poll_seconds || 300) * 2 + 30;
      const names = { ready: _('已放行'), unavailable: _('不可用'), excluded: _('已排除'), disabled: _('未启用') };
      const rows = (remote.rows || []).map(r => {
@@ -454,6 +459,7 @@ return baseclass.extend({
         dom.content(this.preview, notice(_('设置已变化，请重新预览。'), true)); return;
        }
        const auto = input.value.access?.inbound_rules?.some(r => r.via === ':auto');
+       if (data.site_token) input.site_token = data.site_token;
        return this.startJob('apply', auto && data.egress_token ? { ...input, egress_token: data.egress_token } : input);
       }, true, !this.writable || !(data.adopt || changes.length || this.cfg.legacy_inbound))])
      ]));
@@ -462,6 +468,7 @@ return baseclass.extend({
      if (sequence !== this.previewSequence || version !== this.draftVersion) return;
      const match = /^反向规则 (\d+)[：（]/.exec(e.message);
      if (match && this.showInboundError) this.showInboundError(Number(match[1]) - 1);
+     else if (/Site-to-Site/i.test(e.message)) this.showSiteError?.();
      dom.content(this.preview, notice(e.message, true));
      this.preview.scrollIntoView({ block: 'nearest' });
     }

@@ -38,6 +38,16 @@ function setting(label, key, before, after) {
  return label + ' · ' + show(before) + ' → ' + show(after);
 }
 
+function sitePairs(before, after, remoteEnabled) {
+ const lines = [];
+ for (const pair of before) if (!after.includes(pair))
+  lines.push('Site-to-Site · ' + pair.replace(' ', ' → ') +
+   (remoteEnabled ? _(' · 移除配对，后续放行的新连接使用 SNAT') : _(' · 移除配对并停止转发')));
+ for (const pair of after) if (!before.includes(pair))
+  lines.push('Site-to-Site · ' + pair.replace(' ', ' → ') + _(' · 新连接保留真实 IP，请检查对端回程路由和 ACL'));
+ return lines;
+}
+
 function inbound(before, after) {
  const lines = [], old = before.inbound_rules || [], next = after.inbound_rules || [];
  if (before.subnet_access !== after.subnet_access) {
@@ -109,6 +119,13 @@ return baseclass.extend({
     if (JSON.stringify(before[name]) !== JSON.stringify(after[name]))
      lines.push(setting(label, name, before[name], after[name]));
   }
+  // The guard can change independently of the UCI section. Show each
+  // direction once, using the plugin's effective pairs when available.
+  const guard = diffs.find(d => d.resource === 'nft.tsg_remote_guard');
+  const access = diffs.find(d => d.resource === 'tailscale_gateway.access');
+  const old = access?.before || previousValue?.access;
+  const next = access?.after || plan.config?.access || draftValue?.access;
+  lines.push(...sitePairs(guard?.before || old?.site_pairs || [], guard?.after || next?.site_pairs || [], next?.remote_enabled !== false));
   if (plan.replacement) {
    const { name, options: o } = plan.replacement;
    lines.push(_('替换手工 SNAT「') + (o.name || name) + '」 · ' + address(o.src_ip) + ' → ' +

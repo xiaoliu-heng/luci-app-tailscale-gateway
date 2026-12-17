@@ -7,22 +7,22 @@
 - `tailscale-gateway` 负责配置规划与事务、上联监测、远端子网同步、DNS 同步、状态采集与内存保护。
 - `luci-app-tailscale-gateway` 提供概览、设备、访问权限、高级设置四个 LuCI 菜单。
 
-源码版本为 `0.4.2-r1`。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
+源码版本为 `0.5.0-r1`。脚本和页面使用 noarch 包。目标路由器仍须安装适配自身架构的依赖。
 
 ## 安装与升级
 
 从 [GitHub Releases](https://github.com/xiaoliu-heng/luci-app-tailscale-gateway/releases) 下载同一版本的两个 APK 和 `SHA256SUMS`（也可按下文从源码构建到 `dist/`），核对校验值后将两个 APK 放到目标路由器的 `/tmp/`。安装和升级都需要同时安装两个包。以下命令适用于已安装依赖的路由器。
 
 ```sh
-apk verify --allow-untrusted /tmp/tailscale-gateway-0.4.2-r1.apk /tmp/luci-app-tailscale-gateway-0.4.2-r1.apk
-apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.4.2-r1.apk /tmp/luci-app-tailscale-gateway-0.4.2-r1.apk
+apk verify --allow-untrusted /tmp/tailscale-gateway-0.5.0-r1.apk /tmp/luci-app-tailscale-gateway-0.5.0-r1.apk
+apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.5.0-r1.apk /tmp/luci-app-tailscale-gateway-0.5.0-r1.apk
 ```
 
 这些是本地构建、未签名的包，`--allow-untrusted` 仅作用于本次安装，不修改全局信任配置。其他路由器可先从自己的 OpenWrt 软件源安装依赖，再安装本地包。
 
 安装后进入 **服务 → Tailscale 网关**。新安装默认为观察模式，安装本身不会接管网络策略。首次接管前先核对变更，再点击 **接管并应用**。检测到本项目旧脚本时，第一次只能按现状接管，后续再修改设置。
 
-升级后刷新 LuCI 页面。升级保留 UCI 和所有权记录，rpcd 使用 reload 保留登录会话。从 `0.4.1`、`0.4.0` 或 `0.3.1` 升级无需重建授权或重新开启 SNAT。请在 **概览** 核对出口异常，按需[纠正反向授权的出口](#反向授权的出口)。从 `0.3.1` 升级时，请通过新的四个菜单重新打开页面并更新书签。更早版本的配置兼容性见[授权配置升级](#授权配置升级)。
+升级后刷新 LuCI 页面。升级保留 UCI 和所有权记录，rpcd 使用 reload 保留登录会话。从 `0.4.2`、`0.4.1`、`0.4.0` 或 `0.3.1` 升级无需重建授权或重新开启 SNAT。请在 **概览** 核对出口异常，按需[纠正反向授权的出口](#反向授权的出口)。从 `0.3.1` 升级时，请通过新的四个菜单重新打开页面并更新书签。更早版本的配置兼容性见[授权配置升级](#授权配置升级)。
 
 前提：fw4、TUN 网络模式、rpcd-mod-ucode、ucode 的 fs/uci/ubus/digest 模块、ip-full、jsonfilter，以及 flock 和 coreutils-timeout。DNS 同步需要可读取 `tailscale dns status --json`，并选择监听 53 端口的 dnsmasq 实例。使用远端 Exit Node、userspace networking 和其他 DNS 服务的路由器不在首版接管范围。
 
@@ -60,7 +60,7 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.4.2-r1.apk /tmp/
 | Tailnet 访问本地 | 每条授权单独指定来源、目标和是否启用 SNAT。新增授权默认自动识别本地出口，也可手动选择 | 撤销反向放行和配套 SNAT，保留各行设置、子网发布和本地发起的访问 |
 | 本地访问 Tailnet | 选择本地来源接口和 Tailnet 目标网段。远端子网另有开关，沿用本地来源接口 | 撤销对应的 IPv4 转发与 SNAT，保留反向授权 |
 
-**本地发起访问** 仅支持 IPv4。启用后使用 SNAT，远端 ACL 看到网关的 Tailnet 身份。修改本地来源接口不会改变反向允许规则。
+**本地发起访问** 仅支持 IPv4。默认使用 SNAT，远端 ACL 看到网关的 Tailnet 身份。可以对选定的远端子网保留真实 IPv4 来源。修改本地来源接口不会改变反向允许规则。
 
 要允许一个 Tailnet 节点访问一台本地服务器，先在 **访问权限 → 路由与高级设置** 发布包含该服务器的子网，应用后在 Tailscale 控制台批准路由并为来源设备授权。然后开启 **Tailnet 访问本地**，点击 **添加授权**，按下表示例填写并查看变更。
 
@@ -119,7 +119,23 @@ apk add --allow-untrusted --network=no /tmp/tailscale-gateway-0.4.2-r1.apk /tmp/
 
 已识别的远端目的网段保留出口保护：路由撤回时拒绝向其他上联转发，已建立的连接也经过保护链。历史网段跨重启保留，只有网段集合变化时写入闪存；在排除列表加入该网段或关闭功能可清除对应保护。防火墙重载后同步进程会恢复动态集合；状态/路由读取失败则清空放行集合并显示错误。保护适用于经过路由器转发的这些目的网段，路由器自身发起的连接不在此保护链内。
 
-自动子网功能需要关闭防火墙 flow offloading；不管理 IPv6 远端子网。fw4 的 UCI NAT 不支持 ipset 匹配，因此 SNAT 和出口保护由插件拥有的 nft include 实现。UI“已放行”表示路由和本地规则就绪，不代表远端主机/端口已实测可达；仍需控制台批准和允许路由器身份访问的 Tailnet ACL。
+自动子网功能需要关闭防火墙 flow offloading；不管理 IPv6 远端子网。fw4 的 UCI NAT 不支持 ipset 匹配，因此 SNAT 和出口保护由插件拥有的 nft include 实现。UI“已放行”表示路由和本地规则就绪，不代表远端主机/端口已实测可达；仍需控制台批准和允许实际来源访问的 Tailnet ACL。
+
+### Site-to-Site 保留真实 IP
+
+默认没有配对，升级保留原有 SNAT。两地局域网通过各自的 OpenWrt 互访时，可让目标服务看到发起连接的客户端 IPv4 地址。只需要一个方向发起连接时，只在发起端添加配对。双向主动访问需要在两端分别配置。
+
+1. 在两端发布本地 IPv4 网段，在 Tailscale 管理台批准路由。确认每个客户端通过本站网关访问对端，回程也经过同一台网关。透明代理应对远端网段直连放行。
+2. 在 **访问权限 → 本地访问 Tailnet** 选择来源接口，启用 **自动放行远端子网** 并应用。确认远端网段状态就绪。
+3. 展开 **Site-to-Site · 保留真实 IP**，选择本地发布网段和远端目标网段，点击 **添加配对**。每行只匹配这一对地址，最多 32 对。选择的本地网段须与在线来源接口的 IPv4 网段及发布路由完全一致。
+4. 点击 **查看变更**，核对来源设备和配对后 **保存并应用**。如站点 A 保存了 `192.0.2.0/24 → 198.51.100.0/24`，站点 B 要主动连接 A 时，保存 `198.51.100.0/24 → 192.0.2.0/24`。
+5. 检查双方 Tailnet ACL 或 Grants 是否允许原始网段，以及接收端的 **Tailnet 访问本地** 授权和终端防火墙。只允许某台 100.x 网关的授权不涵盖站点客户。添加配对不会创建反向放行规则，也不会改写控制台权限。请用局域网终端新建连接，在目标服务日志或 LAN 出口确认源地址。
+
+网关以 fw4 管理转换规则。配对流量离开 Tailscale 接口时跳过插件的默认 SNAT，并按隧道路径 MTU 调整 TCP MSS。普通 Tailnet 节点及未配对的子网沿用原策略，通配反向 SNAT 只转换 Tailnet 节点地址。目标 LAN 的其他地址转换、宿主机或容器代理仍可能影响服务日志。
+
+远端路由撤回时保留配对和出口保护。遇到覆盖或更具体的重叠远端路由时，暂停相关网段的放行并显示原因。来源接口变更后需核对设备并重新预览。要恢复默认转换，移除配对并应用，再用新连接验证。停用自动放行、撤销发布或降级到旧版前，先清除相关配对。已有连接可能继续使用原来的 NAT 状态。
+
+参考 [Tailscale 站点互联](https://tailscale.com/docs/features/site-to-site)。本插件让 fw4 接管防火墙，使用 `access.site_pairs` 逐对管理，请勿单独切换 tailscaled 的全局 SNAT 参数。
 
 ## 高级设置
 

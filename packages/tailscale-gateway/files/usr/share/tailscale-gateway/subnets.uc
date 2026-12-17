@@ -18,15 +18,36 @@ export function known_subnets() {
 	return filter(split(trim(fs.readfile(KNOWN) || ''), '\n'), (p) => p && prefix(p) == p);
 };
 
-export function subnet_guard(device) {
+// Reject non-canonical addresses, ambiguous tuples and special networks both
+// on RPC input and when rebuilding an include from persisted UCI values.
+export function site_pair(value) {
+	let parts = type(value) == 'string' && length(value) <= 40 ? split(value, ' ') : [];
+	if (length(parts) != 2 || !parts[0] || !parts[1] ||
+	    prefix(parts[0]) !== parts[0] || prefix(parts[1]) !== parts[1] || overlaps(parts[0], parts[1]))
+		die('Site-to-Site 需要两个不重叠的 IPv4 网段，请使用标准 CIDR 格式。');
+	return parts;
+};
+
+export function subnet_guard(device, pairs, devices) {
 	id(device);
+	let forward = '', routed = '';
+	for (let line in pairs || []) {
+		let pair = site_pair(line), source = id(devices?.[pair[0]]);
+		if (length(source) > 15 || source == device || source == 'lo') die('Site-to-Site 来源设备无效。');
+		let scope = ' oifname "' + device + '" ip saddr ' + pair[0] + ' ip daddr ' + pair[1];
+		// A different interface in the same firewall zone must not claim this
+		// LAN's addresses. These rules never ACCEPT traffic or open the reverse path.
+		forward += scope + ' iifname != "' + source + '" counter reject with icmp type admin-prohibited\n';
+		forward += scope + ' tcp flags & (syn | rst) == syn counter tcp option maxseg size set rt mtu\n';
+		routed += scope + ' ip saddr @tsg_remote_sources ip daddr @tsg_remote_active counter return\n';
+	}
 	// Before fw4's established/related accept: withdrawn routes must never
 	// fall through to another uplink, even for an existing connection.
 	return 'chain tsg_remote_guard {\n' +
 		' type filter hook forward priority -1; policy accept;\n' +
 		' ip daddr @tsg_remote_known oifname != "' + device + '" counter reject with icmp type admin-prohibited\n' +
-		' ip daddr @tsg_remote_known ip daddr != @tsg_remote_active counter reject with icmp type admin-prohibited\n}\n' +
-		'chain tsg_remote_snat {\n type nat hook postrouting priority 99; policy accept;\n' +
+		' ip daddr @tsg_remote_known ip daddr != @tsg_remote_active counter reject with icmp type admin-prohibited\n' + forward + '}\n' +
+		'chain tsg_remote_snat {\n type nat hook postrouting priority 99; policy accept;\n' + routed +
 		' oifname "' + device + '" ip saddr @tsg_remote_sources ip daddr @tsg_remote_active counter masquerade\n}\n';
 };
 
@@ -74,6 +95,18 @@ export function discover_subnets(cfg, snap, known) {
 			}
 		}
 		push(rows, { cidr: p, peers: r.peers, state, reason });
+	}
+	// Do not let a covering or nested route silently take over a selected
+	// network after withdrawal. The kernel merges intervals in its active set.
+	for (let line in cfg.access.site_pairs || []) {
+		let pair = site_pair(line), remote = pair[1];
+		let conflicting = filter(active, (p) => p != remote && overlaps(remote, p));
+		if (!length(conflicting)) continue;
+		for (let row in rows) if (row.state == 'ready' && overlaps(row.cidr, remote)) {
+			row.state = 'unavailable';
+			row.reason = 'Site-to-Site 路由重叠，请核对远端发布网段';
+		}
+		active = filter(active, (p) => !overlaps(p, remote));
 	}
 	return { active, known: remembered, rows };
 };
@@ -140,7 +173,7 @@ export function sync_subnets(cfg, snap) {
 		if (!snap.status_ok || !snap.routes_ok || !snap.native_ok) die('无法读取 Tailscale 或路由表，暂停远端子网放行。');
 		let manifest = read_json(STATE + '/owned.json', {});
 		for (let r in manifest.resources || []) if (index(r.key, 'tsg_remote_') == 0 && !equal(section(r.package, r.name), r.applied)) die('远端子网托管配置被外部修改：' + r.package + '.' + r.name);
-		if (fs.readfile(GUARD) != manifest.subnet_guard || manifest.subnet_guard != subnet_guard(cfg.access.device)) die('子网出口保护配置已变化，请重新预览并应用。');
+		if (fs.readfile(GUARD) != manifest.subnet_guard || manifest.subnet_guard != subnet_guard(cfg.access.device, cfg.access.site_pairs, manifest.site_devices)) die('子网出口保护配置已变化，请重新预览并应用。');
 		// Persist only on prefix changes. Retired prefixes stay protected
 		// across reboot; an explicit exclusion or disabling clears ownership.
 		if (!equal(old, result.known)) {

@@ -16,7 +16,7 @@
     "order": 10,
     "action": {
       "type": "view",
-      "path": "tailscale-gateway/v0_4_2_r1/overview"
+      "path": "tailscale-gateway/v0_5_0_r1/overview"
     }
   },
   "admin/services/tailscale-gateway/node": {
@@ -24,7 +24,7 @@
     "order": 20,
     "action": {
       "type": "view",
-      "path": "tailscale-gateway/v0_4_2_r1/node"
+      "path": "tailscale-gateway/v0_5_0_r1/node"
     }
   },
   "admin/services/tailscale-gateway/access": {
@@ -32,7 +32,7 @@
     "order": 30,
     "action": {
       "type": "view",
-      "path": "tailscale-gateway/v0_4_2_r1/access"
+      "path": "tailscale-gateway/v0_5_0_r1/access"
     }
   },
   "admin/services/tailscale-gateway/advanced": {
@@ -40,7 +40,7 @@
     "order": 40,
     "action": {
       "type": "view",
-      "path": "tailscale-gateway/v0_4_2_r1/advanced"
+      "path": "tailscale-gateway/v0_5_0_r1/advanced"
     }
   }
 }

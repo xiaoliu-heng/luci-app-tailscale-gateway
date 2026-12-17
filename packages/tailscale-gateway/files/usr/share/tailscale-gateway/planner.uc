@@ -1,7 +1,8 @@
 import { resolve_inbound } from './egress.uc';
+import { sha256 } from 'digest';
 import * as fs from 'fs';
 import { inbound_resources, matching_snats, validate_inbound } from './inbound.uc';
-import { GUARD, KNOWN, subnet_guard } from './subnets.uc';
+import { GUARD, KNOWN, discover_subnets, site_pair, subnet_guard } from './subnets.uc';
 import { ROOT, RUN, STATE, read_json, section, sections, array, equal, id, integer, cidr, overlaps, revision, pending_edits, command_json } from './common.uc';
 import { configuration, source_networks } from './state.uc';
 
@@ -22,6 +23,8 @@ export function validate(raw, env) {
 		for (let k, def in current[g]) {
 			let v = raw[g][k];
 			if (g == 'access' && k == 'inbound_rules') continue; // Validated with the normalized published routes below.
+			// A stale client must never silently clear an existing site policy.
+			if (g == 'access' && k == 'site_pairs' && v == null && !length(def)) v = [];
 			if (type(def) == 'bool') out[g][k] = bool(v, k);
 			else if (type(def) == 'array') out[g][k] = list(v);
 			else if (type(def) == 'int') out[g][k] = integer(v, 0, 65535, k);
@@ -33,6 +36,13 @@ export function validate(raw, env) {
 	n.advertise_routes = map(n.advertise_routes, (x) => cidr(x));
 	a.local_routes = map(a.local_routes, (x) => cidr(x));
 	a.remote_exclude = map(a.remote_exclude, (x) => cidr(x, 32));
+	if (length(a.site_pairs) && !a.remote_enabled) die('请先移除 Site-to-Site 配对，再关闭远端子网访问。');
+	for (let line in a.site_pairs) {
+		let pair = site_pair(line);
+		if (index(n.advertise_routes, pair[0]) < 0) die('Site-to-Site 本地网段必须完整发布：' + pair[0]);
+		for (let net in [...a.local_routes, ...a.remote_exclude, ...n.advertise_routes])
+			if (overlaps(pair[1], net)) die('Site-to-Site 远端网段与本地或排除网段重叠：' + net);
+	}
 	if (a.remote_enabled && !n.accept_routes) die('LAN 访问远端子网需要同时启用“接受子网路由”。');
 	if (a.remote_enabled && !length(a.sources)) die('请选择允许访问远端子网的 LAN 来源。');
 	if (a.remote_enabled && length(filter(sections('firewall', 'defaults'), (s) => s.options.flow_offloading == '1'))) die('远端子网出口保护需要先关闭防火墙 flow offloading。');
@@ -155,6 +165,42 @@ export function resources(cfg, adopt, manifest, snapshot) {
 	return out;
 };
 
+function plan_sites(cfg, env, snap, manifest, warnings, diffs, impacts) {
+	let pairs = cfg.access.site_pairs, previous = env.value.access.site_pairs, devices = {};
+	if (!length(pairs) && !length(previous)) return devices;
+	let remote = discover_subnets(cfg, snap, []);
+	for (let line in pairs) {
+		let pair = site_pair(line), local = pair[0], dest = pair[1];
+		let sources = filter(snap.interfaces || [], (net) => net.up && index(cfg.access.sources, net.interface) >= 0 &&
+			length(filter(net['ipv4-address'] || [], (addr) => cidr(addr.address + '/' + addr.mask, 32) == local)));
+		let dev = sources[0]?.l3_device || sources[0]?.device, old = manifest.site_devices?.[local];
+		if (!length(sources) && old && index(previous, line) >= 0 && equal(cfg.access.sources, env.value.access.sources) &&
+		    length(filter(cfg.access.sources, (iface) => index(source_networks(iface, snap), local) >= 0))) {
+			devices[local] = old;
+			push(warnings, 'Site-to-Site 来源暂未上线，保留已确认的设备：' + local + ' · ' + old);
+		} else {
+			if (length(sources) != 1 || !dev) die('Site-to-Site 本地网段必须对应唯一已选且在线的来源接口：' + local);
+			if (old != dev && !devices[local])
+				push(impacts, 'Site-to-Site ' + local + ' 绑定来源设备 ' + (old ? old + ' → ' : '') + dev);
+			devices[local] = dev;
+		}
+		let row = filter(remote.rows, (r) => r.cidr == dest)[0];
+		if (row?.state != 'ready') {
+			if (index(previous, line) < 0 || row?.state == 'excluded')
+				die('Site-to-Site 远端网段未就绪：' + dest + '。' + (row?.reason || '请先接收并批准对端路由。'));
+			push(warnings, 'Site-to-Site 保留已配置的配对，等待远端路由恢复：' + dest);
+		}
+	}
+	subnet_guard(cfg.access.device, pairs, devices);
+	if (!equal(previous, pairs) || !equal(manifest.site_devices || {}, devices)) {
+		push(diffs, { resource: 'nft.tsg_remote_guard', before: previous, after: pairs });
+		push(impacts, '重新加载 fw4。新连接按配对选择是否保留来源 IP，已建立的连接沿用原有地址转换。');
+	}
+	if (length(pairs))
+		push(warnings, 'Site-to-Site 只改变本地发起的 IPv4 连接。请确认两端路由已批准、ACL 允许真实来源、对端允许转发且具备回程路由。');
+	return devices;
+}
+
 export function make_plan(input) {
 	let env = configuration(), snap = read_json(RUN + '/snapshot.json', {}), manifest = read_json(STATE + '/owned.json', { resources: [] });
 	if (input.revision != env.revision) die('配置已变化，请重新加载并预览。');
@@ -164,6 +210,9 @@ export function make_plan(input) {
 	if (!env.managed && input.adopt != true) die('首次应用需要明确接管当前配置。');
 	if ((fs.readfile(GUARD) || null) != (manifest.subnet_guard || null)) die('子网出口保护文件被外部修改，请先恢复托管文件。');
 	let cfg = validate(input.value, env), diffs = [], warnings = [], impacts = [];
+	let site_devices = plan_sites(cfg, env, snap, manifest, warnings, diffs, impacts);
+	let site_token = length(keys(site_devices)) && !equal(manifest.site_devices || {}, site_devices) ?
+		sha256(sprintf('%J', [env.revision, cfg.access.site_pairs, site_devices])) : null;
 	let resolved = resolve_inbound(cfg, env, snap, warnings, impacts);
 	let wanted = resources(cfg, !env.managed, manifest, snap);
 	if (snap.kernel_tun == false) die('网关转发需要内核 TUN 接口，不支持 userspace networking 模式。');
@@ -261,8 +310,8 @@ export function make_plan(input) {
 		push(impacts, '自动同步远端 IPv4 子网的 LAN 转发与 SNAT');
 		push(warnings, '已识别的远端网段在路由撤回后保持出口保护；手动排除或关闭功能会清除对应保护。');
 	}
-	if (cfg.access.lan_enabled || cfg.access.remote_enabled) push(warnings, 'LAN 访问采用 SNAT；远端 ACL 识别路由器身份。');
-	return { ...resolved, revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts,
+	if (cfg.access.lan_enabled || cfg.access.remote_enabled) push(warnings, '普通 Tailnet 节点和未配对的远端子网继续使用 SNAT，远端 ACL 识别网关身份。');
+	return { ...resolved, site_devices, site_token, revision: env.revision, config: cfg, resources: wanted, previous: manifest, diffs, warnings, impacts,
 		snat_candidates: map(candidates, (s) => ({ id: s.name, label: s.options.name || s.name })), replacement,
 		adopt: !env.managed, created_at: time() };
 };
@@ -298,7 +347,7 @@ export function release_plan(input) {
 	let cfg = env.value;
 	for (let k in ['hostname', 'accept_routes', 'advertise_exit', 'advertise_routes']) cfg.node[k] = manifest.native_original[k];
 	cfg.node.autostart = manifest.autostart_original;
-	cfg.uplink.enabled = false; cfg.dns.mode = 'off'; cfg.access.remote_enabled = false;
+	cfg.uplink.enabled = false; cfg.dns.mode = 'off'; cfg.access.remote_enabled = false; cfg.access.site_pairs = [];
 	return { revision: env.revision, config: cfg, resources: desired, previous: manifest, diffs,
 		warnings: ['恢复接管前的原生偏好与托管资源；保留无关配置。'], impacts: ['停止网关扩展服务', '恢复原有服务的启用状态'],
 		adopt: false, release: true, native_target: manifest.native_original, created_at: time() };
